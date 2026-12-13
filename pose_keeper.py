@@ -12,25 +12,44 @@ def _read(bones, attr):
     return values.reshape(-1, _SIZES[attr])
 
 
+def _object_values(obj):
+    return {attr: tuple(getattr(obj, attr)) for attr in _SIZES}
+
+
+def _bone_values(obj):
+    if not obj.pose:
+        return {}
+    return {attr: _read(obj.pose.bones, attr) for attr in _SIZES}
+
+
 def remember(scene):
     """The current transforms of every animated object of the scene and of its pose bones."""
-    return [(obj,
-             {attr: tuple(getattr(obj, attr)) for attr in _SIZES},
-             {attr: _read(obj.pose.bones, attr) for attr in _SIZES} if obj.pose else {})
-            for obj in scene.objects if obj.animation_data]
+    animated = (obj for obj in scene.objects if obj.animation_data)
+    kept = [(obj, _object_values(obj), _bone_values(obj)) for obj in animated]
+    return kept
+
+
+def _keyed(target):
+    """(object, bone name or None) of a target."""
+    if isinstance(target, bpy.types.PoseBone):
+        return target.id_data, target.name
+    return target, None
 
 
 def put_back(remembered, location_from_keys=()):
     """Restore remember()'s transforms, except the location of the objects / pose bones in location_from_keys."""
-    keyed = {(t.id_data, t.name) if isinstance(t, bpy.types.PoseBone) else (t, None) for t in location_from_keys}
+    keyed = set(map(_keyed, location_from_keys))
     for obj, own, bones in remembered:
         _put_back_object(obj, own, (obj, None) in keyed)
-        _put_back_bones(obj, bones, [name for owner, name in keyed if owner == obj and name is not None])
+        keyed_bones = [name for owner, name in keyed if owner == obj and name is not None]
+        _put_back_bones(obj, bones, keyed_bones)
 
 
 def _put_back_object(obj, own, keep_location):
     for attr, value in own.items():
-        if not (keep_location and attr == "location") and tuple(getattr(obj, attr)) != value:
+        if keep_location and attr == "location":
+            continue
+        if tuple(getattr(obj, attr)) != value:
             setattr(obj, attr, value)
 
 

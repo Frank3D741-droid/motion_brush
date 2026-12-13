@@ -1,8 +1,8 @@
 """What the mode operator asks of a brush; one object per stroke."""
 import random
 
-from ..settings import settings
 from ...falloff import FALLOFF_BY_NUMBER
+from ..settings import settings
 from ..table import BRUSH_INDEX
 
 
@@ -42,10 +42,10 @@ class DabBrush(GraphBrush):
 
     def update(self):
         s = settings()
+        index = BRUSH_INDEX[self.ident]
+        strength, preset = s.strengths[index], FALLOFF_BY_NUMBER[s.falloffs[index]]
         for fc, mapping in self.op.curves:
-            self.apply((self.v2d, fc, self.op.mouse, s.size, s.strengths[BRUSH_INDEX[self.ident]],
-                        FALLOFF_BY_NUMBER[s.falloffs[BRUSH_INDEX[self.ident]]]),
-                       s, mapping)
+            self.apply((self.v2d, fc, self.op.mouse, s.size, strength, preset), s, mapping)
             fc.update()
         self.last = self.op.mouse.copy()
 

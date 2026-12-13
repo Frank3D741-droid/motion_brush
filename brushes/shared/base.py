@@ -3,13 +3,25 @@ from ...properties import user_settings
 from .screen import in_brush, keys_with_neighbours, move_world
 
 
+def midpoint_offset(key_path, frame, neighbours):
+    """From the key to the midpoint of its neighbour keys (world)."""
+    before, after = neighbours[frame]
+    midpoint = (key_path.world(before) + key_path.world(after)) * 0.5
+    return midpoint - key_path.world(frame)
+
+
 def dab_smooth(region, key_path, center, r, strength):
     """Pull each key toward the midpoint of its neighbour keys (the Smooth brush, and Auto-Smooth)."""
-    nb = keys_with_neighbours(key_path)
-    moves = [(f, (key_path.world(nb[f][0]) + key_path.world(nb[f][1])) * 0.5 - key_path.world(f), w)
-             for f, w in in_brush(region, key_path, center, r) if f in nb]
-    for f, d, w in moves:
-        move_world(key_path, f, d * (0.5 * strength * w))
+    neighbours = keys_with_neighbours(key_path)
+    under = in_brush(region, key_path, center, r)
+    moves = [(f, midpoint_offset(key_path, f, neighbours), w) for f, w in under if f in neighbours]
+    for f, offset, w in moves:  # all offsets are read before the first key moves
+        move_world(key_path, f, offset * (0.5 * strength * w))
+
+
+def dab_spacing(r):
+    """Mouse travel (px) between two dabs of a brush of radius r."""
+    return max(3.0, r * 0.2)
 
 
 class Brush:
@@ -40,12 +52,12 @@ class Brush:
         return selected
 
     def overlay(self, context):
-        """This brush's own entries for the viewport overlay (draw._ui)."""
+        """This brush's own entries for the viewport overlay (draw.show)."""
         return {}
 
 
 class DabBrush(Brush):
-    """Applies dab() on press and again every max(3 px, size × 0.2) of brush travel."""
+    """Applies dab() on press and again every dab_spacing() of brush travel."""
 
     def press(self, context, event):
         self.last = self.stroke.start
@@ -53,14 +65,14 @@ class DabBrush(Brush):
 
     def move(self, context, event):
         r, _ = self.stroke.radius_strength(context, event)
-        if (self.stroke.pos - self.last).length >= max(3.0, r * 0.2):
+        if (self.stroke.pos - self.last).length >= dab_spacing(r):
             self.apply_dab(context, event)
             self.last = self.stroke.pos
 
     def apply_dab(self, context, event):
-        r, s = self.stroke.radius_strength(context, event)
+        r, strength = self.stroke.radius_strength(context, event)
         for key_path in self.stroke.key_paths:
-            self.dab(context, key_path, self.stroke.pos, r, s)
+            self.dab(context, key_path, self.stroke.pos, r, strength)
         self.stroke.auto_smooth(context, event)
         self.after_dab(context)
 
@@ -82,10 +94,10 @@ class HeldBrush(Brush):
         return []
 
     def move(self, context, event):
-        r, s = self.stroke.radius_strength(context, event)
+        r, strength = self.stroke.radius_strength(context, event)
 
         def move_to(q):
-            self.move_held(q, r, s)
+            self.move_held(q, r, strength)
             self.prev = q
 
         self.drag_steps(context, event, move_to)
@@ -95,20 +107,20 @@ class HeldBrush(Brush):
         """Move the held keys from the mouse at self.prev to q."""
 
     def drag_steps(self, context, event, move_to):
-        """Walk the mouse path prev -> pos; at every spacing mark (max(3 px, r × 0.2) of mouse travel, like sculpt's
+        """Walk the mouse path prev -> pos; at every spacing mark (dab_spacing() of mouse travel, like sculpt's
         paint_space_stroke) move there and Auto-Smooth, then move to pos. The result depends on the distance
         travelled, not on the mouse event rate."""
         r, _ = self.stroke.radius_strength(context, event)
-        spacing = max(3.0, r * 0.2)
-        a, seg = self.prev.copy(), self.stroke.pos - self.prev
-        length, d = seg.length, spacing - self.travel
-        while length > 0.0 and d <= length:
-            q = a + seg * (d / length)
+        spacing = dab_spacing(r)
+        start, segment = self.prev.copy(), self.stroke.pos - self.prev
+        length, distance = segment.length, spacing - self.travel
+        while length > 0.0 and distance <= length:
+            q = start + segment * (distance / length)
             move_to(q)
             self.stroke.auto_smooth(context, event, q)
-            d += spacing
+            distance += spacing
         move_to(self.stroke.pos.copy())
-        self.travel = length - (d - spacing)
+        self.travel = length - (distance - spacing)
 
 
 class GestureBrush(Brush):
@@ -128,4 +140,4 @@ class GestureBrush(Brush):
         """Apply the finished gesture to one key path."""
 
     def overlay(self, context):
-        return dict(gesture=list(self.gesture))
+        return {"gesture": list(self.gesture)}

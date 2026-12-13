@@ -11,9 +11,8 @@ from .smooth import Smooth
 from .time_nudge import TimeNudge
 from .y_snap import YSnap
 
-
-BRUSH_CLASSES = {c.ident: c for c in (Draw, Smooth, Randomize, YSnap, LineProject, Simplify, Complex, Extend, TimeNudge,
-                                      PushPull, Ease, Dynamic)}
+_ALL = (Draw, Smooth, Randomize, YSnap, LineProject, Simplify, Complex, Extend, TimeNudge, PushPull, Ease, Dynamic)
+BRUSH_CLASSES = {c.ident: c for c in _ALL}
 EASINGS = {i for i, c in BRUSH_CLASSES.items() if c.easing}
 SIDED = {i for i, c in BRUSH_CLASSES.items() if c.sided}
 SIZELESS = {i for i, c in BRUSH_CLASSES.items() if c.rings == 0}

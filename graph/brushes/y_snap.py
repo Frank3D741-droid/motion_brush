@@ -1,8 +1,15 @@
 """Y Snap: draw a line, the keys under it move onto it."""
 import bisect
+from itertools import pairwise
 
-
-from ..fit import FIT_SAMPLES, fit_values, merged_previews, target_marks, target_runs, write_targets
+from ..fit import (
+    FIT_SAMPLES,
+    fit_values,
+    merged_previews,
+    target_marks,
+    target_runs,
+    write_targets,
+)
 from ..settings import settings
 from ..view import IDENTITY, key_coords, key_points, keys_near, screen_map
 from .base import LineBrush
@@ -24,8 +31,11 @@ def line_height(line, x, slack=1.0):
     it), straight between its points; None where the line does not reach. The mouse gives whole pixels and keys sit
     between them (a key's exact x is up to 1 px past its whole pixel): a pixel past an end still counts (the end's
     height)."""
-    spans = [(a, b) for a, b in zip(line, line[1:])
-             if a.x != b.x and min(a.x, b.x) - slack <= x <= max(a.x, b.x) + slack]
+    def covers(a, b):
+        is_over = a.x != b.x and min(a.x, b.x) - slack <= x <= max(a.x, b.x) + slack
+        return is_over
+
+    spans = [(a, b) for a, b in pairwise(line) if covers(a, b)]
     if not spans:
         return None
     a, b = spans[-1]
@@ -37,10 +47,11 @@ def line_lookup(line, slack=0.0):
     """line_height(line, x, slack) for many x: a line drawn along time (monotonic in x, as Y Snap's and Line
     Project's) is read by bisection, any other line by the scan."""
     xs = [p.x for p in line]
-    rising = all(m <= n for m, n in zip(xs, xs[1:]))
-    if len(line) < 2 or not (rising or all(m >= n for m, n in zip(xs, xs[1:]))):
+    rising = all(m <= n for m, n in pairwise(xs))
+    falling = all(m >= n for m, n in pairwise(xs))
+    if len(line) < 2 or not (rising or falling):
         return lambda x: line_height(line, x, slack)
-    pts = line if rising else line[::-1]
+    points = line if rising else line[::-1]
     xs = xs if rising else xs[::-1]
 
     def at(x):
@@ -48,8 +59,9 @@ def line_lookup(line, slack=0.0):
             return None
         x = min(max(x, xs[0]), xs[-1])
         i = min(max(bisect.bisect_right(xs, x), 1), len(xs) - 1)
-        a, b = pts[i - 1], pts[i]
-        return a.y if b.x == a.x else a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)
+        a, b = points[i - 1], points[i]
+        height = a.y if b.x == a.x else a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)
+        return height
 
     return at
 
@@ -57,14 +69,24 @@ def line_lookup(line, slack=0.0):
 def snap_targets(view2d, fc, line, side, mapping):
     """{key index: its value on the line} of the keys Y Snap / Line Project move: the keys whose frame the line
     reaches, on the chosen side of it."""
-    time, scale, offset = mapping
+    _time, scale, offset = mapping
     coords, xs = key_coords(fc), [p.x for p in line]
     near = keys_near(view2d, fc, min(xs) - 2.0, max(xs) + 2.0, mapping, coords) if xs else range(0)
-    pts = key_points(view2d, fc, mapping, near, coords)
+    points = key_points(view2d, fc, mapping, near, coords)
     at = line_lookup(line, 1.0)
-    heights = {i: at(x) for i, (x, _) in pts.items()}
-    return {i: view2d.region_to_view(pts[i].x, height)[1] / scale - offset for i, height in heights.items()
-            if height is not None and (side == 'BOTH' or (pts[i].y < height) == (side == 'BELOW'))}
+    heights = {i: at(x) for i, (x, _) in points.items()}
+
+    def on_side(i, height):
+        if height is None:
+            return False
+        picked = side == 'BOTH' or (points[i].y < height) == (side == 'BELOW')
+        return picked
+
+    def value(i, height):
+        return view2d.region_to_view(points[i].x, height)[1] / scale - offset
+
+    targets = {i: value(i, height) for i, height in heights.items() if on_side(i, height)}
+    return targets
 
 
 def snap_fits(view2d, fc, line, mapping, targets):
@@ -76,12 +98,23 @@ def snap_fits(view2d, fc, line, mapping, targets):
     frames = key_coords(fc)[0]
     steps = [j / FIT_SAMPLES for j in range(1, FIT_SAMPLES)]
 
-    def rows(i):
-        heights = [(t, at(to_screen(time(frames[i] + t * (frames[i + 1] - frames[i])), 0.0).x)) for t in steps]
-        return [(t, (v0 + height * (v1 - v0) / 1000.0) / scale - offset) for t, height in heights if height is not None]
+    def stored_value(height):
+        value = (v0 + height * (v1 - v0) / 1000.0) / scale - offset
+        return value
 
-    pairs = ((i, fit_values(targets[i], targets[i + 1], rows(i))) for i in targets if i + 1 in targets)
-    return {i: fit for i, fit in pairs if fit}
+    def rows(i):
+        span = frames[i + 1] - frames[i]
+        frame_at = ((t, frames[i] + t * span) for t in steps)
+        heights = ((t, at(to_screen(time(frame), 0.0).x)) for t, frame in frame_at)
+        rows = [(t, stored_value(height)) for t, height in heights if height is not None]
+        return rows
+
+
+    def fit(i):
+        return fit_values(targets[i], targets[i + 1], rows(i))
+
+    fits = ((i, fit(i)) for i in targets if i + 1 in targets)
+    return {i: handles for i, handles in fits if handles}
 
 
 def y_snap(view2d, fc, line, side='BOTH', mapping=IDENTITY):
@@ -100,7 +133,8 @@ def snap_overlay(view2d, fc, line, side, mapping=IDENTITY, n=8):
     """What y_snap will give fc: (screen polylines of the curve between the moved keys, where every moved key lands)."""
     targets = snap_targets(view2d, fc, line, side, mapping)
     fits = snap_fits(view2d, fc, line, mapping, targets)
-    return target_runs(view2d, fc, targets, fits, mapping, n), target_marks(view2d, fc, targets, mapping)
+    runs = target_runs(view2d, fc, targets, fits, mapping, n)
+    return runs, target_marks(view2d, fc, targets, mapping)
 
 
 class YSnap(LineBrush):

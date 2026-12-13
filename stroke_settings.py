@@ -3,17 +3,29 @@ Falloff is per brush (each editor's settings keep one per brush, next to Size an
 import bpy
 
 
-
 class StrokeSettings:
     """Mixed into both editors' preference classes."""
     use_stabilize: bpy.props.BoolProperty(
-        name="Stabilize Stroke", description="Brush lags behind the mouse and follows a smoother path", default=False)
+        name="Stabilize Stroke",
+        description="Brush lags behind the mouse and follows a smoother path",
+        default=False,
+    )
     stabilize_radius: bpy.props.IntProperty(
-        name="Radius", description="Minimum distance from the last point before the stroke continues",
-        default=35, min=10, max=200, subtype='PIXEL')
+        name="Radius",
+        description="Minimum distance from the last point before the stroke continues",
+        default=35,
+        min=10,
+        max=200,
+        subtype='PIXEL',
+    )
     stabilize_factor: bpy.props.FloatProperty(
-        name="Factor", description="Higher values give a smoother stroke", default=0.75, min=0.5, max=0.99,
-        subtype='FACTOR')
+        name="Factor",
+        description="Higher values give a smoother stroke",
+        default=0.75,
+        min=0.5,
+        max=0.99,
+        subtype='FACTOR',
+    )
 
 
 def stabilized(brush, mouse, settings):

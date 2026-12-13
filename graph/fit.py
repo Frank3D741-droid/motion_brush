@@ -1,33 +1,39 @@
 """Keys moved onto a line or shape: the handles that follow it, the preview, and writing them."""
 import functools
 
+import numpy as np
+
 from ..runs import consecutive_runs
 from .keys import shift_value
 from .view import IDENTITY, key_coords, screen_map
-
 
 FIT_SAMPLES = 24  # points of the drawn line read per interval between two keys
 
 
 @functools.lru_cache(maxsize=1024)
-def bernstein(t):
-    """The four cubic Bezier weights at t; the fits read the same few t again and again."""
-    return (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t ** 2, t ** 3
+def bernstein(s):
+    """The four cubic Bezier weights at s; the fits read the same few s again and again."""
+    weights = (1 - s) ** 3, 3 * (1 - s) ** 2 * s, 3 * (1 - s) * s ** 2, s ** 3
+    return weights
 
 
 def fit_values(y0, y1, rows):
-    """The two handle values of a segment from value y0 to y1 that follow the points rows [(s, value)], s = 0..1
-    along the segment. The handles sit a third and two thirds of the way, so the curve is y(s) = Bernstein(s) over
-    (y0, a, b, y1): a and b by least squares. None when the points do not decide them."""
-    terms = [(*bernstein(t), v) for t, v in rows]
-    rest = [(b1, b2, v - (c0 * y0 + c3 * y1)) for c0, b1, b2, c3, v in terms]
-    a11 = sum(b1 ** 2 for b1, _, _ in rest)
-    a12 = sum(b1 * b2 for b1, b2, _ in rest)
-    a22 = sum(b2 ** 2 for _, b2, _ in rest)
-    r1 = sum(b1 * d for b1, _, d in rest)
-    r2 = sum(b2 * d for _, b2, d in rest)
-    det = a11 * a22 - a12 * a12
-    return None if len(rows) < 2 or abs(det) < 1e-9 else ((r1 * a22 - r2 * a12) / det, (a11 * r2 - a12 * r1) / det)
+    """The handle values (a, b) that make the segment y0 -> y1 follow the points rows [(s, value)], s = 0..1:
+
+        y0 o--a .... b--o y1     curve(s) = w0*y0 + w1*a + w2*b + w3*y1   (w: cubic Bezier weights at s)
+
+    One equation per point, two unknowns: least squares. None when the points do not decide them."""
+    if len(rows) < 2:
+        return None
+    weights = np.array([bernstein(s) for s, _ in rows])
+    values = np.array([value for _, value in rows])
+    from_keys = weights[:, 0] * y0 + weights[:, 3] * y1
+    handle_weights = weights[:, 1:3]
+    matrix = handle_weights.T @ handle_weights
+    if abs(np.linalg.det(matrix)) < 1e-9:
+        return None
+    handles = np.linalg.solve(matrix, handle_weights.T @ (values - from_keys))
+    return tuple(handles.tolist())
 
 
 def write_targets(kps, targets, fits):
@@ -48,27 +54,47 @@ def target_marks(view2d, fc, targets, mapping=IDENTITY):
     but it still changes, so it is marked."""
     time, scale, offset = mapping
     frames, to_screen = key_coords(fc)[0], screen_map(view2d)
-    return [to_screen(time(frames[i]), (v + offset) * scale) for i, v in targets.items()]
+
+    def mark(i, value):
+        return to_screen(time(frames[i]), (value + offset) * scale)
+
+    marks = [mark(i, value) for i, value in targets.items()]
+    return marks
 
 
 def merged_previews(made):
     """made: one (runs, marks) per curve -> all the runs, all the marks."""
-    return [run for runs, _ in made for run in runs], [mark for _, marks in made for mark in marks]
+    runs = [run for curve_runs, _ in made for run in curve_runs]
+    marks = [mark for _, curve_marks in made for mark in curve_marks]
+    return runs, marks
+
+
+def segment_handles(targets, fits, i):
+    """The handle values of the segment after moved key i; a straight segment where there is no fit."""
+    a, b = fits.get(i, (None, None))
+    third = (targets[i + 1] - targets[i]) / 3.0
+    a = targets[i] + third if a is None else a
+    b = targets[i + 1] - third if b is None else b
+    return a, b
 
 
 def target_runs(view2d, fc, targets, fits, mapping=IDENTITY, n=8):
     """What the moved keys will give fc, as screen polylines (one per run of consecutive moved keys): the Bezier
-    segments between the keys with the fitted handles, n points each (a straight segment where there is no fit)."""
+    segments between the keys with the fitted handles, n points each."""
     time, scale, offset = mapping
     frames, to_screen = key_coords(fc)[0], screen_map(view2d)
 
     def segment(i):
-        a, b = fits.get(i, (None, None))
-        a = targets[i] + (targets[i + 1] - targets[i]) / 3.0 if a is None else a
-        b = targets[i + 1] - (targets[i + 1] - targets[i]) / 3.0 if b is None else b
-        bezier = lambda t: ((1 - t) ** 3 * targets[i] + 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t ** 2 * b
-                            + t ** 3 * targets[i + 1])
-        return [to_screen(time(frames[i] + t * (frames[i + 1] - frames[i])), (bezier(t) + offset) * scale)
-                for t in (j / n for j in range(n + 1))]
+        control = (targets[i], *segment_handles(targets, fits, i), targets[i + 1])
+        for s in (j / n for j in range(n + 1)):
+            value = sum(weight * y for weight, y in zip(bernstein(s), control))
+            frame = frames[i] + s * (frames[i + 1] - frames[i])
+            yield to_screen(time(frame), (value + offset) * scale)
 
-    return [[p for i in run[:-1] for p in segment(i)] for run in consecutive_runs(targets) if len(run) > 1]
+    moved_runs = (run for run in consecutive_runs(targets) if len(run) > 1)
+
+    def polyline(run):
+        return [p for i in run[:-1] for p in segment(i)]
+
+    polylines = [polyline(run) for run in moved_runs]
+    return polylines

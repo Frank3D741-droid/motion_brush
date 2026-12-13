@@ -1,16 +1,40 @@
 """Bake Back: key what the Space Switches give (Aim: rotation, World Location: location, World Transform: both and
 scale) on every frame, then remove their constraints and empties."""
 import math
+from typing import ClassVar, NamedTuple
 
 import bpy
 from mathutils import Matrix, Vector
 
-from ..properties import file_settings
-from .kinds import kind_of, unexpected
-from .setup import (COLLECTION, aimed, cannot_key, depth, has_shear, holders, link_of, own_constraints, owner_of, rotation_path, sample,
-                    scene_frames, set_rotation, worst_change, worst_move)
 from .. import pose_keeper
+from ..properties import file_settings
+from .ik import remove_chain
+from .kinds import kind_of, unexpected
+from .setup import (
+    COLLECTION,
+    aimed,
+    cannot_key,
+    depth,
+    has_shear,
+    holders,
+    key_frames,
+    link_of,
+    own_constraints,
+    owner_of,
+    remove_constraints,
+    rotation_path,
+    sample,
+    scene_frames,
+    set_rotation,
+    worst_change,
+    worst_move,
+)
 
+# rotation_path -> the value that turns nothing
+NO_ROTATION = {'rotation_quaternion': (1, 0, 0, 0), 'rotation_axis_angle': (0, 0, 1, 0)}
+
+
+# ---- from a world matrix back to channels
 
 def baked_paths(target, parts):
     """The channels to key; a connected bone has no location of its own."""
@@ -23,9 +47,11 @@ def basis_for(target, wanted):
     """The matrix_basis that gives world matrix `wanted` under the current parents."""
     if isinstance(target, bpy.types.PoseBone):
         obj = target.id_data
-        return obj.convert_space(pose_bone=target, matrix=obj.matrix_world.inverted() @ wanted,
-                                from_space='POSE', to_space='LOCAL')
-    return (target.matrix_world @ target.matrix_basis.inverted()).inverted() @ wanted
+        local = obj.convert_space(pose_bone=target, matrix=obj.matrix_world.inverted() @ wanted,
+                                  from_space='POSE', to_space='LOCAL')
+        return local
+    basis = (target.matrix_world @ target.matrix_basis.inverted()).inverted() @ wanted
+    return basis
 
 
 def delta_rotation(target):
@@ -36,7 +62,7 @@ def delta_rotation(target):
     path = rotation_path(target)
     saved = getattr(target, path)
     saved = saved.copy() if hasattr(saved, "copy") else tuple(saved)
-    setattr(target, path, {'rotation_quaternion': (1, 0, 0, 0), 'rotation_axis_angle': (0, 0, 1, 0)}.get(path, (0, 0, 0)))
+    setattr(target, path, NO_ROTATION.get(path, (0, 0, 0)))
     held = target.matrix_basis.to_3x3() @ Matrix.Diagonal(total_scale(target)).inverted_safe()
     setattr(target, path, saved)
     return held
@@ -46,22 +72,29 @@ def total_scale(target):
     """The scale a basis matrix carries: the scale property (times the delta scale for an object)."""
     if isinstance(target, bpy.types.PoseBone):
         return Vector(target.scale)
-    return Vector(s * d for s, d in zip(target.scale, target.delta_scale))
+    scale = Vector(s * d for s, d in zip(target.scale, target.delta_scale))
+    return scale
+
+
+def without_delta(scale, delta):
+    return scale / delta if delta else scale
 
 
 def set_scale(target, basis):
     """Write the scale a basis matrix holds, keeping the signs of the target's own."""
-    scale = [math.copysign(basis.col[i].to_3d().length, s) for i, s in enumerate(total_scale(target))]
+    signs = enumerate(total_scale(target))
+    scale = [math.copysign(basis.col[i].to_3d().length, s) for i, s in signs]
     if not isinstance(target, bpy.types.PoseBone):
-        scale = [s / d if d else s for s, d in zip(scale, target.delta_scale)]
+        scale = list(map(without_delta, scale, target.delta_scale))
     target.scale = scale
 
 
 def local_rotation(target, basis):
-    """The rotation (a quaternion) a basis matrix holds: with the target's own scale taken out (a negative one too, which
-    would mirror a rotation read straight from the matrix) and an object's delta rotation."""
+    """The rotation (a quaternion) a basis matrix holds: with the target's own scale taken out (a negative one too,
+    which would mirror a rotation read straight from the matrix) and an object's delta rotation."""
     rotation = basis.to_3x3() @ Matrix.Diagonal(total_scale(target)).inverted_safe()
-    return (delta_rotation(target).inverted_safe() @ rotation).to_quaternion()
+    turn = (delta_rotation(target).inverted_safe() @ rotation).to_quaternion()
+    return turn
 
 
 def aimed_rotation(target, wanted, basis, axis):
@@ -83,30 +116,41 @@ def aimed_rotation(target, wanted, basis, axis):
     return (start @ unit).rotation_difference(local) @ start
 
 
+def aim_angle(a, b, axis):
+    """Degrees between the aimed axis (index, sign) of two matrices."""
+    index, sign = axis
+    first, second = (m.to_3x3().col[index] * sign for m in (a, b))
+    return math.degrees(first.angle(second, 0.0))
+
+
 def worst_aim(wanted, after, targets, axes):
     """Largest angle in degrees between the aimed axis of the aimed world matrices and of the baked ones (None: no
     Aim)."""
-    pairs = [(i, axes[t]) for i, t in enumerate(targets) if t in axes]
-    return max((math.degrees((wanted[f][i].to_3x3().col[k] * s).angle(after[f][i].to_3x3().col[k] * s, 0.0))
-                for f in wanted for i, (k, s) in pairs), default=None)
+    aiming = [(i, axes[t]) for i, t in enumerate(targets) if t in axes]
+    angles = (aim_angle(wanted[f][i], after[f][i], axis) for f in wanted for i, axis in aiming)
+    return max(angles, default=None)
 
 
-def key_frames(target):
-    """Whole frames from the first to the last key of the action of the target's object (none: no keys)."""
-    action = target.id_data.animation_data and target.id_data.animation_data.action
-    return range(math.floor(action.frame_range[0]), math.ceil(action.frame_range[1]) + 1) if action else ()
+# ---- removing what was baked
+
+def aims_at(holder, empty):
+    is_aimed = any(getattr(c, "target", None) == empty for c in holder.constraints)
+    return is_aimed
+
+
+def remove_empty_collections():
+    for c in [c for c in bpy.data.collections if c.name.startswith(COLLECTION) and not c.objects]:
+        bpy.data.collections.remove(c)  # also when the empty was already out of it (deleted from the scene)
 
 
 def remove_empty(scene, empty):
     """Delete the aim empty, its action, empty Space Switching collections; returns who else was still aiming at it."""
-    users = [obj.name for obj in scene.objects
-             if any(getattr(c, "target", None) == empty for holder in holders(obj) for c in holder.constraints)]
+    users = [obj.name for obj in scene.objects if any(aims_at(holder, empty) for holder in holders(obj))]
     action = empty.animation_data and empty.animation_data.action
     bpy.data.objects.remove(empty)
     if action and not action.users:
         bpy.data.actions.remove(action)
-    for c in [c for c in bpy.data.collections if c.name.startswith(COLLECTION) and not c.objects]:
-        bpy.data.collections.remove(c)  # also when the empty was already out of it (deleted from the scene)
+    remove_empty_collections()
     return users
 
 
@@ -119,79 +163,164 @@ def drop_stale():
 
 
 def all_links():
-    """Every Space Switch of the scene that still has its empty and target: Bake Back takes them all in one go: that gives
-    what is shown whatever is stacked or linked."""
-    return [link for link in file_settings().space_switch_links if link.empty and link.target]
+    """Every Space Switch of the scene that still has its empty and target: Bake Back takes them all in one go: that
+    gives what is shown whatever is stacked or linked."""
+    links = [link for link in file_settings().space_switch_links if link.empty and link.target]
+    return links
 
 
-def bake_back(context, links):
-    """Returns (objects baked on, targets baked, worst axis angle difference in degrees, worst location difference,
-    worst difference of the aimed axis in degrees (None: no Aim), warnings)."""
-    scene = context.scene
+# ---- Bake Back
+
+class Result(NamedTuple):
+    names: list  # objects baked on
+    count: int  # targets baked
+    turned: float  # worst axis angle difference, degrees
+    moved: float  # worst location difference
+    aimed: object  # worst difference of the aimed axis, degrees (None: no Aim)
+    warnings: list
+
+
+def skipped_text(holder, why):
+    return f"{holder.name}: not only a Space Switch's constraints ({why}), skipped"
+
+
+def only_expected(link, held):
+    usable = held and not any(unexpected(link, constraints) for _, constraints in held)
+    return usable
+
+
+def readable_links(links):
+    """([(link, held)] that can be baked, warnings about the constraints that are not only ours)."""
     checked = [(link, aimed(link)) for link in links]
-    warnings = [f"{holder.name}: not only a Space Switch's constraints ({why}), skipped"
-                for link, held in checked for holder, constraints in held if (why := unexpected(link, constraints))]
-    good = [(link, held) for link, held in checked
-            if held and not any(unexpected(link, constraints) for _, constraints in held)]
-    parts, axes = {}, {}  # target -> what its Space Switches give ('rotation' / 'location' / 'scale'); target -> aimed axis
+    reasons = ((holder, unexpected(link, constraints)) for link, held in checked for holder, constraints in held)
+    warnings = [skipped_text(holder, why) for holder, why in reasons if why]
+    good = [(link, held) for link, held in checked if only_expected(link, held)]
+    return good, warnings
+
+
+def what_they_give(good):
+    """(target -> what its Space Switches give ('rotation' / 'location' / 'scale'), target -> aimed axis)."""
+    parts, axes = {}, {}
     for link, held in good:
         kind = kind_of(link)
         for holder, constraints in held:
             parts.setdefault(holder, set()).update(kind.parts)
-            axes |= {holder: kind.axis(constraints)} if kind.axis(constraints) else {}
-    targets = sorted(parts, key=depth)
-    names = list(dict.fromkeys(owner_of(t).name for t in targets))  # read now: an owner may be an empty removed below
-    if not targets:
-        return [], 0, 0.0, 0.0, None, warnings
-    # what the targets are turned to does not depend on the empties' keys: every frame that plays or holds a key
-    frames = sorted({*scene_frames(scene), *(f for t in targets for f in key_frames(t))})
-    hand = pose_keeper.remember(scene)
-    wanted = sample(context, targets, frames)
+            axis = kind.axis(constraints)
+            if axis:
+                axes[holder] = axis
+    return parts, axes
+
+
+def remove_their_constraints(good):
     for _, held in good:
         for holder, constraints in held:
-            for c in constraints:
-                holder.constraints.remove(c)
-    current, previous = scene.frame_current, {}
+            remove_constraints(holder, constraints)
+
+
+def set_from_matrix(target, wanted, parts, axis, previous):
+    """Give the target's channels the world matrix `wanted`; returns the rotation written (or previous)."""
+    basis = basis_for(target, wanted)
+    if 'scale' in parts:  # before the rotation, which is read with the scale taken out
+        set_scale(target, basis)
+    if 'rotation' in parts:
+        sheared = axis and has_shear(wanted)
+        turn = aimed_rotation(target, wanted, basis, axis) if sheared else local_rotation(target, basis)
+        previous = set_rotation(target, turn, previous)
+    if 'location' in parts:  # an object's basis includes its delta location
+        delta = Vector() if isinstance(target, bpy.types.PoseBone) else target.delta_location
+        target.location = basis.translation - delta
+    return previous
+
+
+def key_targets(context, targets, wanted, frames, parts, axes):
+    previous = {}
     for f in frames:
-        scene.frame_set(f)
+        context.scene.frame_set(f)
         for i, t in enumerate(targets):  # parents first: a child's basis needs the parent already turned
-            basis = basis_for(t, wanted[f][i])
-            if 'scale' in parts[t]:  # before the rotation, which is read with the scale taken out
-                set_scale(t, basis)
-            if 'rotation' in parts[t]:
-                sheared = t in axes and has_shear(wanted[f][i])
-                turn = aimed_rotation(t, wanted[f][i], basis, axes[t]) if sheared else local_rotation(t, basis)
-                previous[i] = set_rotation(t, turn, previous.get(i))
-            if 'location' in parts[t]:  # an object's basis includes its delta location
-                t.location = basis.translation - (Vector() if isinstance(t, bpy.types.PoseBone) else t.delta_location)
+            previous[i] = set_from_matrix(t, wanted[f][i], parts[t], axes.get(t), previous.get(i))
             context.view_layer.update()
             for path in baked_paths(t, parts[t]):
                 t.keyframe_insert(path, frame=f)
-    scene.frame_set(current)
-    after = sample(context, targets, frames)
-    baked = [(t, path, tuple(getattr(t, path))) for t in targets for path in baked_paths(t, parts[t])]
-    pose_keeper.put_back(hand)  # un-keyed edits back; the baked targets keep their new rotation / location
-    for t, path, value in baked:
-        setattr(t, path, value)
+
+
+def baked_values(targets, parts):
+    values = [(t, path, tuple(getattr(t, path))) for t in targets for path in baked_paths(t, parts[t])]
+    return values
+
+
+def remove_switches(scene, links, good):
+    """The baked empties and every IK chain; returns warnings about who was still aiming at an empty."""
     chains = [link.empty for link in links if link.kind == 'IK' and link.empty]  # before any link goes
-    # what is compared with what was shown: only what stays (an empty that carries another Space Switch goes as well)
-    ik_parts = {o for link in links if link.kind == 'IK' for o in (link.empty, link.target) if o}
-    gone = {link.empty for link, _ in good} | ik_parts
-    stays = [i for i, t in enumerate(targets) if owner_of(t) not in gone]
+    warnings = []
     for link, _ in good:
         users = remove_empty(scene, link.empty)
-        warnings += [f"also aimed at the removed empty: {', '.join(users)}"] if users else []
-    from .ik import remove_chain
+        if users:
+            warnings.append(f"also aimed at the removed empty: {', '.join(users)}")
     for arm in chains:
         remove_chain(scene, link_of(arm))
     drop_stale()
-    kept = lambda sampled: {f: [sampled[f][i] for i in stays] for f in sampled}
-    kept_targets = [targets[i] for i in stays]
-    turned, moved = (worst_change(kept(wanted), kept(after)), worst_move(kept(wanted), kept(after))) if stays else (0.0, 0.0)
-    warnings += [f"{t.name}: {', '.join(c.name for c in found)} of its own is still on it and takes over: the result "
-                 f"differs from what was shown. Nothing of yours was removed; Ctrl+Z undoes this Bake Back"
-                 for t in kept_targets if (turned > 0.01 or moved > 1e-4) and (found := own_constraints(t))]
-    return names, len(targets), turned, moved, worst_aim(kept(wanted), kept(after), kept_targets, axes), warnings
+    return warnings
+
+
+def removed_objects(links, good):
+    """What goes away with the Space Switches: the empties, and the armatures and poles of IK chains."""
+    ik_parts = {o for link in links if link.kind == 'IK' for o in (link.empty, link.target) if o}
+    return {link.empty for link, _ in good} | ik_parts
+
+
+def differs(turned, moved):
+    return turned > 0.01 or moved > 1e-4
+
+
+def takes_over_text(target):
+    names = ", ".join(c.name for c in own_constraints(target))
+    return (f"{target.name}: {names} of its own is still on it and takes over: the result differs from what was shown. "
+            f"Nothing of yours was removed; Ctrl+Z undoes this Bake Back")
+
+
+def only(samples, indices):
+    """The sample() result for these targets only."""
+
+    def chosen(matrices):
+        return [matrices[i] for i in indices]
+
+    return {f: chosen(matrices) for f, matrices in samples.items()}
+
+
+def bake_back(context, links):
+    """Returns a Result."""
+    scene = context.scene
+    good, warnings = readable_links(links)
+    parts, axes = what_they_give(good)
+    targets = sorted(parts, key=depth)
+    names = list(dict.fromkeys(owner_of(t).name for t in targets))  # read now: an owner may be an empty removed below
+    if not targets:
+        return Result([], 0, 0.0, 0.0, None, warnings)
+    # what the targets are turned to does not depend on the empties' keys: every frame that plays or holds a key
+    held = (f for t in targets for f in key_frames(t.id_data))
+    frames = sorted({*scene_frames(scene), *held})
+    hand = pose_keeper.remember(scene)
+    wanted = sample(context, targets, frames)
+    remove_their_constraints(good)
+    current = scene.frame_current
+    key_targets(context, targets, wanted, frames, parts, axes)
+    scene.frame_set(current)
+    after = sample(context, targets, frames)
+    baked = baked_values(targets, parts)
+    pose_keeper.put_back(hand)  # un-keyed edits back; the baked targets keep their new rotation / location
+    for t, path, value in baked:
+        setattr(t, path, value)
+    # what is compared with what was shown: only what stays (an empty that carries another Space Switch goes as well)
+    gone = removed_objects(links, good)
+    stays = [i for i, t in enumerate(targets) if owner_of(t) not in gone]
+    warnings += remove_switches(scene, links, good)
+    kept = [targets[i] for i in stays]
+    shown, got = only(wanted, stays), only(after, stays)
+    turned, moved = (worst_change(shown, got), worst_move(shown, got)) if stays else (0.0, 0.0)
+    if differs(turned, moved):
+        warnings += [takes_over_text(t) for t in kept if own_constraints(t)]
+    result = Result(names, len(targets), turned, moved, worst_aim(shown, got, kept, axes), warnings)
+    return result
 
 
 class MOTION_BRUSH_OT_space_switch_bake_back(bpy.types.Operator):
@@ -200,29 +329,40 @@ class MOTION_BRUSH_OT_space_switch_bake_back(bpy.types.Operator):
                       "Remove, or X on a row")
     bl_idname = "motion_brush.space_switch_bake_back"
     bl_label = "Bake Back"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options: ClassVar = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
-        return context.mode in {'OBJECT', 'POSE'} and bool(all_links())
+        can_bake = context.mode in {'OBJECT', 'POSE'} and bool(all_links())
+        return can_bake
 
-    def execute(self, context):
-        if why := cannot_key(link.target for link in all_links()):
-            self.report({'WARNING'}, why)  # before anything is made
-            return {'CANCELLED'}
-        names, count, turned, moved, aimed, warnings = bake_back(context, all_links())
-        for w in warnings:
-            self.report({'WARNING'}, w)
-        if not count:
-            return {'CANCELLED'}
+    def select_baked(self, context, names):
         context.view_layer.update()  # the empties are gone: select what they were aiming
-        shown = [o for o in map(context.view_layer.objects.get, names) if o]  # some may be gone (empties baked too)
+        found = map(context.view_layer.objects.get, names)
+        shown = [o for o in found if o]  # some may be gone (empties baked too)
         for o in context.view_layer.objects:
             o.select_set(o in shown)
         if shown:
             context.view_layer.objects.active = shown[0]
-        kept = "" if aimed is None or turned <= 0.01 else f" (aimed axis {aimed:.4f}°: shear has no place in a rotation)"
-        self.report({'WARNING' if turned > 0.01 or moved > 1e-4 else 'INFO'},
-                    f"Baked back {count} target(s), differs from the Space Switch by at most {turned:.4f}° / {moved:.6f}"
-                    + kept)
+
+    def report_result(self, result):
+        kept = ""
+        if result.aimed is not None and result.turned > 0.01:
+            kept = f" (aimed axis {result.aimed:.4f}°: shear has no place in a rotation)"
+        level = 'WARNING' if differs(result.turned, result.moved) else 'INFO'
+        difference = f"differs from the Space Switch by at most {result.turned:.4f}° / {result.moved:.6f}"
+        self.report({level}, f"Baked back {result.count} target(s), {difference}{kept}")
+
+    def execute(self, context):
+        why = cannot_key(link.target for link in all_links())
+        if why:
+            self.report({'WARNING'}, why)  # before anything is made
+            return {'CANCELLED'}
+        result = bake_back(context, all_links())
+        for w in result.warnings:
+            self.report({'WARNING'}, w)
+        if not result.count:
+            return {'CANCELLED'}
+        self.select_baked(context, result.names)
+        self.report_result(result)
         return {'FINISHED'}

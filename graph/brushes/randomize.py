@@ -5,14 +5,14 @@ from ..keys import shift_value
 from ..view import IDENTITY, keys_in_brush
 from .base import DabBrush
 
-
 NOISE_PEAK = 0.89  # mathutils.noise PERLIN_NEW stays within ±0.89
 
 
 def bump(frame, width, seed):
     """The noise at a key's frame, about -1 .. 1, as the Noise F-Curve modifier: time / width along one axis, the
     seed (its Phase) along the other, 0.618 added so whole frames are not the noise's zero points (fmodifier.cc)."""
-    return noise.noise(Vector((frame / width + 0.618, seed, 0.0)), noise_basis='PERLIN_NEW') / NOISE_PEAK
+    value = noise.noise(Vector((frame / width + 0.618, seed, 0.0)), noise_basis='PERLIN_NEW') / NOISE_PEAK
+    return value
 
 
 def dab_randomize(view2d, fc, center, r, strength, preset='SMOOTH', width=1.0, seed=0.5, mapping=IDENTITY):

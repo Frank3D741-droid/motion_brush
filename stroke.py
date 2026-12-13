@@ -1,13 +1,11 @@
 """The stroke operator: the course of one stroke (press, drag, release); what the brush does is in brushes/."""
-import time
+from typing import ClassVar
 
-from mathutils import Vector
 import bpy
 import numpy as np
+from mathutils import Vector
 
-from .hotkeys import goes_to_blender, pressed_item
-from .keymap import tool_keymap_name
-from .stroke_settings import stabilized
+from . import pose_keeper, world_cache
 from .brushes.complex import Complex
 from .brushes.curve_project import CurveProject
 from .brushes.extend import Extend
@@ -16,7 +14,6 @@ from .brushes.line_project import LineProject
 from .brushes.mask import Mask, MaskBox, MaskExtreme
 from .brushes.overshoot import Overshoot
 from .brushes.pinch import Pinch
-from .brushes.twist import Twist
 from .brushes.randomize import Randomize
 from .brushes.relax import Relax
 from .brushes.shared.screen import screen, screen_array
@@ -27,58 +24,101 @@ from .brushes.slide_nudge import SlideNudge
 from .brushes.slide_pinch import SlidePinch
 from .brushes.smooth import Smooth
 from .brushes.trim import Trim
-from .constants import (AUTO_SMOOTH, BRUSH_INDEX, LOCK_NOTICE_BRUSHES, MASK_BRUSHES, NEW_KEY_BRUSHES, SLIDES,
-                        SELECT_BRUSHES, SPACE_BRUSHES, TIME_BRUSHES)
-from .debug_log import DebugLog, _log, _recording
-from .draw import _ui, mask_display
+from .brushes.twist import Twist
+from .constants import (
+    AUTO_SMOOTH,
+    BRUSH_INDEX,
+    LOCK_NOTICE_BRUSHES,
+    MASK_BRUSHES,
+    NEW_KEY_BRUSHES,
+    SELECT_BRUSHES,
+    SLIDES,
+    SPACE_BRUSHES,
+    TIME_BRUSHES,
+)
+from .draw import hide, mask_display, show
+from .hotkeys import goes_to_blender, pressed_item
 from .key_path import build_key_paths, is_shown, key_restore, key_snapshot
+from .keymap import tool_keymap_name
 from .properties import file_settings, session_settings, stroke_kind, user_settings
-from . import pose_keeper, world_cache
+from .stroke_settings import stabilized
 from .targets import linear_location
-
 
 # brushes whose Invert is their own opposite (Mask deselects, Slide Pinch magnifies): the stroke reads `invert`
 OWN_INVERT = {'MASK', 'SLIDE_PINCH', 'PINCH'}
 
+# brush -> what Invert (Shift) runs instead; the others: Relax for slides, else Smooth
+OPPOSITES = {
+    'SMOOTH': 'RANDOMIZE',
+    'RANDOMIZE': 'SMOOTH',
+    'COMPLEX': 'SIMPLIFY',
+    'SIMPLIFY': 'COMPLEX',
+    'RELAX': 'SLIDE_PINCH',
+}
 
-def refusal(brush, swapped, fs):
-    """Why a stroke of this brush cannot start with these settings (fs: the Scene settings), or None."""
-    if not swapped and brush in NEW_KEY_BRUSHES:
-        if fs.mirror_mode == 'HALF_OFFSET':
-            return "Extend / Overshoot change the timing: turn Mirror off"
-        if fs.cycle_on:
-            return "Extend / Overshoot start from a path end; a Cycle has none: turn Cycle off"
+# effective brush id (properties.stroke_kind) -> class
+BRUSH_CLASSES = {
+    'GRAB': Grab,
+    'SMOOTH': Smooth,
+    'RANDOMIZE': Randomize,
+    'SIMPLIFY': Simplify,
+    'COMPLEX': Complex,
+    'LINE_PROJECT': LineProject,
+    'CURVE_PROJECT': CurveProject,
+    'TRIM': Trim,
+    'OVERSHOOT': Overshoot,
+    'TWIST': Twist,
+    'SLIDE_NUDGE': SlideNudge,
+    'SLIDE_GRAB': SlideGrab,
+    'SLIDE_PINCH': SlidePinch,
+    'RELAX': Relax,
+    'EXTEND': Extend,
+    'PINCH': Pinch,
+    'MASK': Mask,
+    'MASK_BOX': MaskBox,
+    'MASK_EXTREME': MaskExtreme,
+}
+
+# what a stroke puts in the overlay and takes out again at its end
+STROKE_OVERLAY = ("lines", "keys", "current", "gesture", "stroke", "follow", "cursor", "mask", "pivot", "extreme",
+                  "overshoot", "kind", "strength")
+
+
+def refusal(brush, swapped, settings):
+    """Why a stroke of this brush cannot start with these settings (the Scene's), or None."""
+    if swapped or brush not in NEW_KEY_BRUSHES:
+        return None
+    if settings.mirror_mode == 'HALF_OFFSET':
+        return "Extend / Overshoot change the timing: turn Mirror off"
+    if settings.cycle_on:
+        return "Extend / Overshoot start from a path end; a Cycle has none: turn Cycle off"
     return None
+
+
+def locked_names(key_path):
+    for i, is_locked in enumerate(key_path.locked()):
+        if is_locked:
+            yield f"{key_path.target.name} {'XYZ'[i]} Location"
 
 
 def locked_channels(key_paths):
     """'TORSO-ROOT Z Location, ...' for the locked location channels of the stroke's tracks ('' for none)."""
-    return ", ".join(f"{t.target.name} {'XYZ'[i]} Location" for t in key_paths for i, lk in enumerate(t.locked()) if lk)
+    names = ", ".join(name for key_path in key_paths for name in locked_names(key_path))
+    return names
 
 
 def inverse_brush(brush):
-    """The brush a stroke runs with Invert (Shift): Smooth <-> Randomize, Complex <-> Simplify, Relax -> Slide Pinch;
-    the brushes in OWN_INVERT stay themselves; the rest Smooth (Relax for slides), like sculpt's Shift."""
+    """The brush a stroke runs with Invert (Shift), like sculpt's Shift; the brushes in OWN_INVERT stay themselves."""
     if brush in OWN_INVERT:
         return brush
-    opposite = {'SMOOTH': 'RANDOMIZE', 'RANDOMIZE': 'SMOOTH', 'COMPLEX': 'SIMPLIFY', 'SIMPLIFY': 'COMPLEX',
-                'RELAX': 'SLIDE_PINCH'}
-    return opposite.get(brush, 'RELAX' if brush in SLIDES else 'SMOOTH')
+    smoothing = 'RELAX' if brush in SLIDES else 'SMOOTH'
+    return OPPOSITES.get(brush, smoothing)
 
-
-# effective brush id (properties.stroke_kind) -> class
-BRUSH_CLASSES = {'GRAB': Grab, 'SMOOTH': Smooth, 'RANDOMIZE': Randomize, 'SIMPLIFY': Simplify, 'COMPLEX': Complex,
-                 'LINE_PROJECT': LineProject, 'CURVE_PROJECT': CurveProject, 'TRIM': Trim, 'OVERSHOOT': Overshoot,
-                 'TWIST': Twist,
-                 'SLIDE_NUDGE': SlideNudge, 'SLIDE_GRAB': SlideGrab, 'SLIDE_PINCH': SlidePinch, 'RELAX': Relax,
-                 'EXTEND': Extend, 'PINCH': Pinch, 'MASK': Mask, 'MASK_BOX': MaskBox, 'MASK_EXTREME': MaskExtreme}
-
-
-# --- operators ---
 
 def with_pressure(value, use_pressure, event):
     """value × pen pressure when its pressure toggle is on (a mouse reports pressure 0: counted as 1)."""
-    return value * (event.pressure if use_pressure and event.pressure > 0 else 1.0)
+    pressed = use_pressure and event.pressure > 0
+    return value * (event.pressure if pressed else 1.0)
 
 
 def finish_stroke(context, key_paths):
@@ -95,182 +135,226 @@ def finish_stroke(context, key_paths):
     world_cache.mark_out_of_date([t.target for t in key_paths if not linear_location(t.target)])
 
 
+# ---- what the overlay shows of a running stroke
+
+def preview_path(region, key_path):
+    """The path in Path Range on screen (path cache + F-Curves, every frame; without a cache the keys' range from
+    the nearest key's Jacobian)."""
+    frames, points = key_path.path_array()
+    if not len(frames):
+        frames = np.array(sample_times(key_path))
+        points = [key_path.world_at(x) for x in frames.tolist()]
+    xy, ok = screen_array(region, points)
+    path = [s for f, s, visible in zip(frames.tolist(), xy, ok) if visible and is_shown(key_path.shown, f)]
+    return path
+
+
+def shown_keys(region, key_path):
+    """[(frame, screen point)] of the keys in Path Range that are on screen."""
+    frames = (f for f in key_path.sampled_frames() if is_shown(key_path.shown, f))
+    on_screen = ((f, screen(region, key_path.world(f))) for f in frames)
+    return [(f, s) for f, s in on_screen if s]
+
+
+def current_points(region, key_paths, frame):
+    points = (screen(region, key_path.world_at(frame)) for key_path in key_paths)
+    return [s for s in points if s]
+
+
+def path_preview(context, region, key_paths):
+    """Lines, keys and the current frame's points of the stroke's paths."""
+    lines = [preview_path(region, key_path) for key_path in key_paths]
+    keys = [s for key_path in key_paths for _, s in shown_keys(region, key_path)]
+    current = current_points(region, key_paths, context.scene.frame_current)
+    return {"lines": lines, "keys": keys, "current": current}
+
+
+def mask_keys(region, key_path, tool, painting):
+    """One track's entries for draw.mask_display. While painting the mask: live from the selection, as it will be
+    after release."""
+    selected = key_path.selected_frames() if painting else ()  # one pass per key path and move
+    invert = file_settings().mask_invert
+
+    def editable(f):
+        if not painting:
+            return f not in key_path.protected
+        after = tool.selected_after_release(key_path, f, round(f, 3) in selected) != invert
+        return after
+
+    entries = [(f, editable(f), s, None) for f, s in shown_keys(region, key_path)]
+    return entries
+
+
 class MOTION_BRUSH_OT_stroke(bpy.types.Operator):
     """Sculpt the selected objects'/bones' location keys on their motion paths"""
     bl_idname = "motion_brush.stroke"
     bl_label = "Motion Brush Stroke"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options: ClassVar = {'REGISTER', 'UNDO'}
 
     invert: bpy.props.BoolProperty(
-        name="Invert", description="The opposite of the brush for this stroke: Mask deselects, Slide Pinch magnifies, "
-                                   "Smooth <-> Randomize, the others smooth (Relax with a slide brush)",
-        options={'SKIP_SAVE'})
+        name="Invert",
+        description=(
+            "The opposite of the brush for this stroke: Mask deselects, Slide Pinch magnifies, "
+            "Smooth <-> Randomize, the others smooth (Relax with a slide brush)"
+        ),
+        options={'SKIP_SAVE'},
+    )
 
     @classmethod
     def poll(cls, context):
-        return (context.region and context.region.type == 'WINDOW' and context.region_data
-                and stroke_kind() not in SPACE_BRUSHES | SELECT_BRUSHES)
+        if not (context.region and context.region.type == 'WINDOW' and context.region_data):
+            return False
+        return stroke_kind() not in SPACE_BRUSHES | SELECT_BRUSHES
+
+    # ---- what the brushes ask
 
     def mouse(self, event):
         return Vector((event.mouse_region_x, event.mouse_region_y))
 
     def pointer(self, context, event):
         """Brush position: the mouse, or the lagging point of Stabilize Stroke."""
-        return stabilized(self.pos, self.mouse(event), user_settings())
+        point = stabilized(self.pos, self.mouse(event), user_settings())
+        return point
 
     def auto_smooth(self, context, event, center=None):
         """Sculpt-like Auto-Smooth after each dab / spacing mark: Smooth, or Relax for slide brushes."""
-        a = with_pressure(user_settings().auto_smooth, user_settings().use_pressure_auto_smooth, event)
-        if a <= 0.0 or self.brush not in AUTO_SMOOTH or self.swapped:
+        user = user_settings()
+        amount = with_pressure(user.auto_smooth, user.use_pressure_auto_smooth, event)
+        if amount <= 0.0 or self.brush not in AUTO_SMOOTH or self.swapped:
             return
         r, _ = self.radius_strength(context, event)
-        for t in self.key_paths:
-            self.tool.smooth_key_path(t, self.pos if center is None else center, r, a)
+        for key_path in self.key_paths:
+            self.tool.smooth_key_path(key_path, self.pos if center is None else center, r, amount)
 
     def strength_setting(self):
         """(strength, pen pressure on) of the brush the stroke runs: when inverted into another brush, its own."""
-        us = user_settings()
+        user = user_settings()
         if not self.swapped:
-            return us.strength, us.use_pressure_strength
+            return user.strength, user.use_pressure_strength
         i = BRUSH_INDEX[self.brush]
-        return us.strengths[i], us.use_pressure_strengths[i]
+        return user.strengths[i], user.use_pressure_strengths[i]
 
     def radius_strength(self, context, event):
-        return (with_pressure(user_settings().size, user_settings().use_pressure_size, event),
-                with_pressure(*self.strength_setting(), event))
-
-    def invoke(self, context, event):
-        t_press, self.debug_log, self.paths_ms = time.perf_counter(), None, 0.0  # debug_log: DebugLog while recording
-        world_cache.forget_last_fill()  # so the Debug Log gets what this press had to gather
-        selected = session_settings().brush
-        self.swapped = self.invert and inverse_brush(selected) != selected  # the stroke runs another brush
-        why = refusal(selected, self.swapped, file_settings())
-        if why:
-            self.report({'WARNING'}, why)
-            return {'CANCELLED'}
-        # the hand pose (un-keyed edits) as the stroke starts: editing an action re-applies its keys over them
-        # (Blender does that for the Graph Editor too); put back on release, except the brushed locations
-        self.press_frame = context.scene.frame_current
-        self.hand_pose = pose_keeper.remember(context.scene)
-        # the mask protects keys from every brush but the Mask brush itself
-        self.key_paths = build_key_paths(context, masked=selected != 'MASK')
-        if not self.key_paths:
-            self.report({'WARNING'}, "Select objects/bones with location keys")
-            return {'CANCELLED'}
-        self.region = context.region
-        self.brush = inverse_brush(selected) if self.swapped else stroke_kind()
-        locked = locked_channels(self.key_paths)
-        if locked and self.brush in TIME_BRUSHES:
-            self.report({'WARNING'}, f"{locked} locked: this brush moves key times on every channel, unlock it first")
-            return {'CANCELLED'}
-        if locked and self.brush in LOCK_NOTICE_BRUSHES:
-            self.report({'WARNING'}, f"{locked} locked: kept as it is")
-        self.key_snapshots = [(t, key_snapshot(t)) for t in self.key_paths]  # restored on Esc / right-click
-        self.start = self.pos = self.mouse(event)
-        # what the stroke acts on is picked with this (the first) step's pen pressure
-        self.tool = BRUSH_CLASSES[self.brush](self)
-        warning = self.tool.press(context, event)
-        if warning:
-            self.report({'WARNING'}, warning)
-            return {'CANCELLED'}
-        self.update_ui(context, event)
-        if "lines" in _log:
-            self.debug_log = DebugLog(self, context, (time.perf_counter() - t_press) * 1000)
-            _recording[:] = [self.debug_log]
-        context.window_manager.modal_handler_add(self)
-        return {'RUNNING_MODAL'}
+        user = user_settings()
+        radius = with_pressure(user.size, user.use_pressure_size, event)
+        return radius, with_pressure(*self.strength_setting(), event)
 
     def flush(self):
-        for t in self.key_paths:
-            t.flush()
+        for key_path in self.key_paths:
+            key_path.flush()
 
     def refresh(self, context, force=False):
         """Like sculpt's flush_update_step / flush_update_done. During the stroke nothing is evaluated: the overlay
         draws the path from the path cache and the F-Curves (update_ui). force (on release): the current frame is
         evaluated once (the pose catches up); the built-in motion paths are refreshed later by world_cache."""
         self.flush()
-        if not force:
-            return
-        start = time.perf_counter()
-        finish_stroke(context, self.key_paths)
-        self.paths_ms = (time.perf_counter() - start) * 1000
+        if force:
+            finish_stroke(context, self.key_paths)
+
+    # ---- the overlay
 
     def update_ui(self, context, event):
-        masking = self.brush in MASK_BRUSHES
-        # live preview: the path in Path Range (path cache + F-Curves, every frame; without a cache the keys' range
-        # from the nearest key's Jacobian), its keys and the current frame's point; mask brushes show the mask
-        # itself, the preview would cover its colors
-        def path(t):
-            fr, pts = t.path_array()
-            if not len(fr):  # no cache: the keys' range from the nearest key's Jacobian
-                fr = np.array(sample_times(t))
-                pts = [t.world_at(x) for x in fr.tolist()]
-            xy, ok = screen_array(self.region, pts)
-            return [s for f, s, k in zip(fr.tolist(), xy, ok) if k and is_shown(t.shown, f)]
-
-        lines = [] if masking else list(map(path, self.key_paths))
-        keys = [] if masking else [s for t in self.key_paths for f in t.sampled_frames()
-                                   if is_shown(t.shown, f) and (s := screen(self.region, t.world(f)))]
-        now = context.scene.frame_current
-        current = [] if masking else [s for t in self.key_paths if (s := screen(self.region, t.world_at(now)))]
-        sel = {t: t.selected_frames() for t in self.key_paths} if masking else {}  # one pass per key path and move
-
-        def editable(t, f):
-            """Mask state as it will be after release."""
-            return self.tool.selected_after_release(t, f, round(f, 3) in sel[t]) != file_settings().mask_invert
-
-        def keys_of(t):  # live from the selection while painting the mask
-            return [(f, editable(t, f) if masking else f not in t.protected, s, None)
-                    for f in t.sampled_frames() if is_shown(t.shown, f) and (s := screen(self.region, t.world(f)))]
-
-        _ui["mask"] = mask_display([keys_of(t) for t in self.key_paths]) \
-            if file_settings().use_mask or masking else None
-        _ui.update(dict(gesture=[], stroke=[], follow=[], overshoot=[], pivot=None, extreme=None),
-                   mouse=(self.region.x + self.pos.x, self.region.y + self.pos.y), lines=lines, keys=keys,
-                   current=current,
-                   cursor=(event.mouse_x, event.mouse_y) if user_settings().use_stabilize else None)
-        _ui.update(self.tool.overlay(context), kind=self.brush, strength=self.strength_setting()[0])
+        painting = self.brush in MASK_BRUSHES  # mask brushes show the mask itself: a preview would cover its colors
+        preview = {"lines": [], "keys": [], "current": []}
+        if not painting:
+            preview = path_preview(context, self.region, self.key_paths)
+        mask = None
+        if file_settings().use_mask or painting:
+            mask = mask_display([mask_keys(self.region, t, self.tool, painting) for t in self.key_paths])
+        cursor = (event.mouse_x, event.mouse_y) if user_settings().use_stabilize else None
+        mouse = (self.region.x + self.pos.x, self.region.y + self.pos.y)
+        show(mask=mask)
+        show(gesture=[], stroke=[], follow=[], overshoot=[], pivot=None, extreme=None, mouse=mouse, cursor=cursor,
+             **preview)
+        show(**self.tool.overlay(context), kind=self.brush, strength=self.strength_setting()[0])
         context.area.tag_redraw()
+
+    # ---- press
+
+    def start_refusal(self, context, selected):
+        """Why the stroke cannot start, before its paths are built."""
+        self.swapped = self.invert and inverse_brush(selected) != selected  # the stroke runs another brush
+        return refusal(selected, self.swapped, file_settings())
+
+    def locked_refusal(self):
+        """Refuse or say what a locked location channel means for this brush."""
+        locked = locked_channels(self.key_paths)
+        if locked and self.brush in TIME_BRUSHES:
+            return f"{locked} locked: this brush moves key times on every channel, unlock it first"
+        if locked and self.brush in LOCK_NOTICE_BRUSHES:
+            self.report({'WARNING'}, f"{locked} locked: kept as it is")
+        return None
+
+    def press(self, context, event, selected):
+        """Build the paths and start the brush; returns a warning text when the stroke cannot go on."""
+        # the mask protects keys from every brush but the Mask brush itself
+        self.key_paths = build_key_paths(context, masked=selected != 'MASK')
+        if not self.key_paths:
+            return "Select objects/bones with location keys"
+        self.region = context.region
+        self.brush = inverse_brush(selected) if self.swapped else stroke_kind()
+        why = self.locked_refusal()
+        if why:
+            return why
+        self.key_snapshots = [(t, key_snapshot(t)) for t in self.key_paths]  # restored on Esc / right-click
+        self.start = self.pos = self.mouse(event)
+        # what the stroke acts on is picked with this (the first) step's pen pressure
+        self.tool = BRUSH_CLASSES[self.brush](self)
+        return self.tool.press(context, event)
+
+    def invoke(self, context, event):
+        selected = session_settings().brush
+        why = self.start_refusal(context, selected)
+        if not why:
+            # the hand pose (un-keyed edits) as the stroke starts: editing an action re-applies its keys over them
+            # (Blender does that for the Graph Editor too); put back on release, except the brushed locations
+            self.press_frame = context.scene.frame_current
+            self.hand_pose = pose_keeper.remember(context.scene)
+            why = self.press(context, event, selected)
+        if why:
+            self.report({'WARNING'}, why)
+            return {'CANCELLED'}
+        self.update_ui(context, event)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    # ---- drag and release
+
+    def move(self, context, event):
+        self.pos = self.pointer(context, event)
+        self.tool.move(context, event)
+        self.flush()
+        self.update_ui(context, event)
+
+    def end(self, context, cancel):
+        if cancel:  # undo everything the drag already wrote (keys, new F-Curves, mask selection)
+            for key_path, snapshot in self.key_snapshots:
+                key_restore(key_path, snapshot)
+        else:
+            self.tool.release(context)
+        hide(*STROKE_OVERLAY)
+        self.flush()
+        self.refresh(context, force=True)  # no frame_set: it re-applied every object's keys over hand poses
+        if context.scene.frame_current == self.press_frame:  # played on: that frame's hand pose is gone
+            pose_keeper.put_back(self.hand_pose, location_from_keys=[t.target for t in self.key_paths])
+        for area in context.screen.areas:  # a mask change also shows in the Dope Sheet / Graph Editor
+            area.tag_redraw()
 
     def modal(self, context, event):
         if goes_to_blender(event):
             return {'PASS_THROUGH'}
-        t_in = time.perf_counter()
-        if pressed_item(event, tool_keymap_name(context.mode), "wm.context_toggle"):  # Stabilize Stroke
+        keymap = tool_keymap_name(context.mode)
+        if pressed_item(event, keymap, "wm.context_toggle"):  # Stabilize Stroke
             user_settings().use_stabilize = not user_settings().use_stabilize
             self.update_ui(context, event)
-        elif (pressed_item(event, tool_keymap_name(context.mode), "motion_brush.cycle_option")
-                and self.tool.cycle_option(context)):
+        elif pressed_item(event, keymap, "motion_brush.cycle_option") and self.tool.cycle_option(context):
             self.update_ui(context, event)
         elif event.type == 'MOUSEMOVE':  # INBETWEEN_MOUSEMOVE (dense tablet samples) skipped: latest position only
-            self.pos = self.pointer(context, event)
-            self.tool.move(context, event)
-            self.flush()
-            t_work = time.perf_counter()
-            self.update_ui(context, event)
-            if self.debug_log:
-                self.debug_log.event(event, True, (t_work - t_in) * 1000, (time.perf_counter() - t_work) * 1000)
-        elif event.type in {'LEFTMOUSE', 'PEN'} and event.value == 'RELEASE' or event.type in {'ESC', 'RIGHTMOUSE'}:
-            cancel = event.type in {'ESC', 'RIGHTMOUSE'}
-            if cancel:  # undo everything the drag already wrote (keys, new F-Curves, mask selection)
-                for t, snap in self.key_snapshots:
-                    key_restore(t, snap)
-            else:
-                self.tool.release(context)
-            for k in ("lines", "keys", "current", "gesture", "stroke", "follow", "cursor", "mask", "pivot", "extreme",
-                      "overshoot", "kind", "strength"):
-                _ui.pop(k, None)
-            self.flush()
-            self.refresh(context, force=True)  # no frame_set: it re-applied every object's keys over hand poses
-            if context.scene.frame_current == self.press_frame:  # played on: that frame's hand pose is gone
-                pose_keeper.put_back(self.hand_pose, location_from_keys=[t.target for t in self.key_paths])
-            for area in context.screen.areas:  # a mask change also shows in the Dope Sheet / Graph Editor
-                area.tag_redraw()
-            if self.debug_log:
-                self.debug_log.event(event, True)
-                self.debug_log.write_entry(cancel, (time.perf_counter() - t_in) * 1000, self.paths_ms)
-                _recording.clear()
-            return {'CANCELLED'} if cancel else {'FINISHED'}  # cancelled: no undo step
-        elif self.debug_log:  # skipped events (e.g. INBETWEEN_MOUSEMOVE tablet samples) are logged too
-            self.debug_log.event(event, False)
+            self.move(context, event)
+        elif event.type in {'ESC', 'RIGHTMOUSE'}:
+            self.end(context, cancel=True)
+            return {'CANCELLED'}  # no undo step
+        elif event.type in {'LEFTMOUSE', 'PEN'} and event.value == 'RELEASE':
+            self.end(context, cancel=False)
+            return {'FINISHED'}
         return {'RUNNING_MODAL'}

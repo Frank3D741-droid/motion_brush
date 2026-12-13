@@ -12,7 +12,8 @@ def snapshot(fc, lo, hi, step=0.1):
     Time Nudge reads the curve of the press while it changes it. Kept only for the stroke."""
     lo = math.floor(lo)  # whole frames land on samples: a key read at its own frame gets its value back
     n = int((hi - lo) / step) + 2
-    return lo, step, [fc.evaluate(lo + i * step) for i in range(n)]
+    values = [fc.evaluate(lo + i * step) for i in range(n)]
+    return lo, step, values
 
 
 def sampled(snap, t):
@@ -27,8 +28,8 @@ def time_source(view2d, fc, mapping=IDENTITY, width_px=2000):
     """Time Nudge, at the press: (snapshot of the curve over the view ± a view width, {key: source time})
     for the stroke. Every dab reads the press's curve at the key's source time, so going back and forth within a
     stroke loses nothing (one resampling per stroke, not per dab). Kept only for the stroke."""
-    lo, hi = sorted(stored_frames(view2d, mapping, -float(width_px), 2.0 * width_px))
-    return snapshot(fc, lo, hi), {}
+    low, high = sorted(stored_frames(view2d, mapping, -float(width_px), 2.0 * width_px))
+    return snapshot(fc, low, high), {}
 
 
 def move_source_times(fc, source, moved):
@@ -48,15 +49,19 @@ def dab_time_nudge(view2d, fc, center, r, strength, preset='SMOOTH', last=None, 
     if last is None or source is None:
         return
     a, b = stored_frames(view2d, mapping, 0.0, 1.0)  # stored frames per pixel
-    lo, hi = min(last.x, center.x) - r, max(last.x, center.x) + r
-    pts = key_points(view2d, fc, mapping, keys_near(view2d, fc, lo, hi, mapping))
-    if not pts:
+    low, high = min(last.x, center.x) - r, max(last.x, center.x) + r
+    points = key_points(view2d, fc, mapping, keys_near(view2d, fc, low, high, mapping))
+    if not points:
         return
-    frames, src = key_coords(fc)[0], source()
-    move_source_times(fc, src, [
-        (i, src[1].get(i, frames[i]) - strength * (b - a) * r
-         * (swept((p.x - last.x) / r, preset) - swept((p.x - center.x) / r, preset)))
-        for i, p in pts.items()])
+    frames, stroke_source = key_coords(fc)[0], source()
+    times = stroke_source[1]
+
+    def new_time(i, x):
+        passed = swept((x - last.x) / r, preset) - swept((x - center.x) / r, preset)
+        time = times.get(i, frames[i]) - strength * (b - a) * r * passed
+        return time
+
+    move_source_times(fc, stroke_source, [(i, new_time(i, p.x)) for i, p in points.items()])
 
 
 class TimeNudge(DabBrush):

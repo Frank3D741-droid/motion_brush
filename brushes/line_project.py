@@ -2,16 +2,16 @@
 from mathutils import Vector
 
 from ..constants import LINE_SIDES
-from ..properties import user_settings, file_settings
+from ..properties import cycle_setting, user_settings
 from .shared.base import GestureBrush
-from .shared.screen import move_world, screen, view_point
+from .shared.screen import editable_frames, move_world, screen, view_point
 
 
 def side_normal(a, b, flip):
     """Screen-space unit normal of the active side: right of a->b, as wm_gesture.cc (ortho_v2_v2 negated)."""
-    d = (b - a).normalized()
-    n = Vector((d.y, -d.x))
-    return -n if flip else n
+    direction = (b - a).normalized()
+    normal = Vector((direction.y, -direction.x))
+    return -normal if flip else normal
 
 
 def line_project(region, key_path, a, b, flip=None):
@@ -20,23 +20,27 @@ def line_project(region, key_path, a, b, flip=None):
     ab = b - a
     if ab.length_squared < 1.0:
         return
-    n = None if flip is None else side_normal(a, b, flip)
-    for f in (f for f in key_path.sampled_frames() if f not in key_path.protected):
+    normal = None if flip is None else side_normal(a, b, flip)
+    for f in editable_frames(key_path):
         p = key_path.world(f)
         s = screen(region, p)
-        t = (s - a).dot(ab) / ab.length_squared if s else -1.0
-        if s and (0.0 <= t <= 1.0 if n is None else (s - a).dot(n) > 0.0):
+        if not s:
+            continue
+        t = (s - a).dot(ab) / ab.length_squared
+        picked = 0.0 <= t <= 1.0 if normal is None else (s - a).dot(normal) > 0.0
+        if picked:
             move_world(key_path, f, view_point(region, a + ab * t, p) - p)
 
 
 class LineProject(GestureBrush):
     def apply(self, key_path):
-        if len(self.gesture) == 2:
-            side = user_settings().line_side
-            line_project(self.stroke.region, key_path, *self.gesture, flip=None if side == 'BOTH' else side == 'LEFT')
+        if len(self.gesture) != 2:
+            return
+        side = user_settings().line_side
+        flip = None if side == 'BOTH' else side == 'LEFT'
+        line_project(self.stroke.region, key_path, *self.gesture, flip=flip)
 
     def cycle_option(self, context):
         """Like sculpt's "Gesture Straight Line" FLIP: cycles the Side setting (kept for the next stroke)."""
-        ids = [s[0] for s in LINE_SIDES]
-        user_settings().line_side = ids[(ids.index(user_settings().line_side) + 1) % len(ids)]
+        cycle_setting("line_side", LINE_SIDES)
         return True

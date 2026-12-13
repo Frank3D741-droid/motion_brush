@@ -11,21 +11,13 @@ __init__        register / unregister
  ├─ mode_follow  the tool stays on when the mode changes between Object and Pose
  ├─ keymap      every key the tool binds (one table), and how the Hotkeys panel names them
  ├─ targets     reading objects / pose bones; measure: the data of single keys
- ├─ space_switch/  Space Switch brushes: setup, drag gesture, Bake Back, Remove (preference "Space Switch")
- └─ debug_log   Debug Log
+ └─ space_switch/  Space Switch brushes: setup, drag gesture, Bake Back, Remove (preference "Space Switch")
 
 Settings: properties.py (preferences / Scene / WindowManager). Static pictures: icons/.
 """
 import bpy
 
-from .space_switch.bake_back import MOTION_BRUSH_OT_space_switch_bake_back
-from .space_switch.fk_gesture import MOTION_BRUSH_OT_fk
-from .space_switch.ik_gesture import MOTION_BRUSH_OT_ik
-from .space_switch.gesture import MOTION_BRUSH_OT_space_switch_drag
-from .space_switch.remove import MOTION_BRUSH_OT_space_switch_remove, MOTION_BRUSH_OT_space_switch_remove_selected
-from .select_empties import MOTION_BRUSH_OT_select_empties
 from . import graph, mode_follow, world_cache
-from .debug_log import MOTION_BRUSH_OT_debug_log, stop
 from .draw import draw_overlay
 from .operators import (
     MOTION_BRUSH_OT_cycle_option,
@@ -34,8 +26,18 @@ from .operators import (
     MOTION_BRUSH_OT_hover,
     MOTION_BRUSH_OT_mask,
     MOTION_BRUSH_OT_set,
-    MOTION_BRUSH_OT_symmetrize)
+    MOTION_BRUSH_OT_symmetrize,
+)
 from .properties import PROPERTY_CLASSES
+from .select_empties import MOTION_BRUSH_OT_select_empties
+from .space_switch.bake_back import MOTION_BRUSH_OT_space_switch_bake_back
+from .space_switch.fk_gesture import MOTION_BRUSH_OT_fk
+from .space_switch.gesture import MOTION_BRUSH_OT_space_switch_drag
+from .space_switch.ik_gesture import MOTION_BRUSH_OT_ik
+from .space_switch.remove import (
+    MOTION_BRUSH_OT_space_switch_remove,
+    MOTION_BRUSH_OT_space_switch_remove_selected,
+)
 from .stroke import MOTION_BRUSH_OT_stroke
 from .ui import (
     TOOLS,
@@ -44,18 +46,30 @@ from .ui import (
     MOTION_BRUSH_PT_options,
     MOTION_BRUSH_PT_settings,
     load_icons,
-    unload_icons)
+    unload_icons,
+)
 
-
-CLASSES = (MOTION_BRUSH_OT_space_switch_drag, MOTION_BRUSH_OT_fk, MOTION_BRUSH_OT_ik, MOTION_BRUSH_OT_select_empties, MOTION_BRUSH_OT_space_switch_bake_back,
-           MOTION_BRUSH_OT_space_switch_remove, MOTION_BRUSH_OT_space_switch_remove_selected,
-           MOTION_BRUSH_OT_stroke, MOTION_BRUSH_OT_set, MOTION_BRUSH_OT_hover,
-           MOTION_BRUSH_OT_mask, MOTION_BRUSH_OT_cycle_option, MOTION_BRUSH_OT_empty_size_step,
-           MOTION_BRUSH_OT_cycle_range, MOTION_BRUSH_OT_symmetrize,
-           MOTION_BRUSH_OT_debug_log,
-           MOTION_BRUSH_PT_options, MOTION_BRUSH_PT_brush, MOTION_BRUSH_PT_settings,
-           MOTION_BRUSH_PT_hotkeys)
-
+CLASSES = (
+    MOTION_BRUSH_OT_space_switch_drag,
+    MOTION_BRUSH_OT_fk,
+    MOTION_BRUSH_OT_ik,
+    MOTION_BRUSH_OT_select_empties,
+    MOTION_BRUSH_OT_space_switch_bake_back,
+    MOTION_BRUSH_OT_space_switch_remove,
+    MOTION_BRUSH_OT_space_switch_remove_selected,
+    MOTION_BRUSH_OT_stroke,
+    MOTION_BRUSH_OT_set,
+    MOTION_BRUSH_OT_hover,
+    MOTION_BRUSH_OT_mask,
+    MOTION_BRUSH_OT_cycle_option,
+    MOTION_BRUSH_OT_empty_size_step,
+    MOTION_BRUSH_OT_cycle_range,
+    MOTION_BRUSH_OT_symmetrize,
+    MOTION_BRUSH_PT_options,
+    MOTION_BRUSH_PT_brush,
+    MOTION_BRUSH_PT_settings,
+    MOTION_BRUSH_PT_hotkeys,
+)
 
 _handle = []  # the viewport draw handler, while registered
 
@@ -79,7 +93,6 @@ def register():
 
 
 def unregister():
-    stop()  # drops the Debug Log timer and handlers; entries not saved are lost
     while _handle:
         bpy.types.SpaceView3D.draw_handler_remove(_handle.pop(), 'WINDOW')
     mode_follow.unregister()

@@ -1,10 +1,12 @@
 schema_version = "1.0.0"
 id = "motion_brush"
-version = "0.5.1"
+version = "0.5.2"
 name = "Motion Brush"
 tagline = "Sculpt directly on motion paths"
 maintainer = "Frank3D"
 type = "add-on"
+website = "https://github.com/Frank3D741-droid/motion_brush"
+support = "https://github.com/Frank3D741-droid/motion_brush/issues"
 tags = ["Animation"]
 blender_version_min = "4.2.0"
 # code: GPL; the pictures in icons/: CC0

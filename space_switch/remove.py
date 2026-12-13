@@ -1,6 +1,8 @@
 """Remove a Space Switch without baking: its constraints, its empty (also when the empty was already deleted from the
 scene and only its link still holds it), its action and the link. One at a time (X on a row) or all those of the
 selection (Remove)."""
+from typing import ClassVar
+
 import bpy
 
 from ..properties import file_settings
@@ -8,18 +10,24 @@ from .bake_back import drop_stale, remove_empty
 from .fk import refusal, release, world_transform_links
 from .ik import chain_of, remove_chain
 from .kinds import unexpected
-from .setup import aimed, link_of
+from .setup import aimed, link_of, remove_constraints
+
+
+def left_text(holder, why):
+    return f"{holder.name}: not only Aim's / World Location's constraints ({why}), left as they are"
 
 
 def remove_aim(scene, link):
     """Returns warnings. What is already gone (Ctrl+Z, a deleted empty) is skipped; the link always goes."""
     held = aimed(link) if link.target and link.empty else []
-    warnings = [f"{holder.name}: not only Aim's / World Location's constraints ({why}), left as they are"
-                for holder, constraints in held if (why := unexpected(link, constraints))]
+    warnings = []
+    for holder, constraints in held:
+        why = unexpected(link, constraints)
+        if why:
+            warnings.append(left_text(holder, why))
     for holder, constraints in held:
         if not unexpected(link, constraints):
-            for c in constraints:
-                holder.constraints.remove(c)
+            remove_constraints(holder, constraints)
     if link.empty:
         remove_empty(scene, link.empty)
     drop_stale()
@@ -49,12 +57,25 @@ def remove_one(context, empty):
         remove_chain(context.scene, link)
         return []
     messages = []
-    if chain := chain_of(empty):  # an IK chain cannot lose a joint
+    chain = chain_of(empty)
+    if chain:  # an IK chain cannot lose a joint
         remove_chain(context.scene, chain)
         messages.append(f"{empty.name}: the IK chain through it was taken away too")
-    if why := release(context, empty):
+    why = release(context, empty)
+    if why:
         messages.append(f"{empty.name}: {why}")
     return messages + remove_aim(context.scene, link_of(empty))  # found again: the removals above moved the links
+
+
+def cannot_leave(context, empties):
+    """Why something under one of these empties could not keep its motion when it goes, or None."""
+    for e in empties:
+        under = [link.empty for link in world_transform_links() if link.empty.parent == e]
+        if under and e.parent:
+            why = refusal(context, {c: e.parent for c in under})
+            if why:
+                return f"{e.name}: {why}"
+    return None
 
 
 def remove_switch(context, empty):
@@ -66,12 +87,13 @@ def remove_switch(context, empty):
         return False, []
     chain = link if link.kind == 'IK' else chain_of(empty)
     upper = built_on([empty, *([chain.target] if chain else [])])
-    for e in [*upper, *([] if link.kind == 'IK' else [empty])]:
-        under = [link.empty for link in world_transform_links() if link.empty.parent == e]
-        if under and e.parent and (why := refusal(context, {c: e.parent for c in under})):
-            return False, [f"{e.name}: {why}"]
-    messages = [f"{empty.name}: the Space Switches built on it were removed too: "
-                f"{', '.join(e.name for e in upper)}"] if upper else []
+    why = cannot_leave(context, [*upper, *([] if link.kind == 'IK' else [empty])])
+    if why:
+        return False, [why]
+    messages = []
+    if upper:
+        names = ", ".join(e.name for e in upper)
+        messages.append(f"{empty.name}: the Space Switches built on it were removed too: {names}")
     for e in [*upper, empty]:
         messages += remove_one(context, e)
     return True, messages
@@ -80,15 +102,16 @@ def remove_switch(context, empty):
 def picked(context):
     """The Space Switches whose empty or target is selected."""
     chosen = set(context.selected_objects or ())
-    return [link for link in file_settings().space_switch_links
-            if link.empty and link.target and (link.empty in chosen or link.target in chosen)]
+    links = [link for link in file_settings().space_switch_links
+             if link.empty and link.target and (link.empty in chosen or link.target in chosen)]
+    return links
 
 
 class MOTION_BRUSH_OT_space_switch_remove(bpy.types.Operator):
     """Remove this Space Switch without baking: its constraints and empty go, the target keeps its own keys"""
     bl_idname = "motion_brush.space_switch_remove"
     bl_label = "Remove Space Switch"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options: ClassVar = {'REGISTER', 'UNDO'}
 
     index: bpy.props.IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
@@ -110,17 +133,19 @@ class MOTION_BRUSH_OT_space_switch_remove_selected(bpy.types.Operator):
                       "each of their rows: the targets keep their own keys")
     bl_idname = "motion_brush.space_switch_remove_selected"
     bl_label = "Remove"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options: ClassVar = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
-        return context.mode in {'OBJECT', 'POSE'} and bool(picked(context))
+        can_remove = context.mode in {'OBJECT', 'POSE'} and bool(picked(context))
+        return can_remove
 
     def execute(self, context):
         empties = [link.empty for link in picked(context)]
         results = [remove_switch(context, e) for e in empties]
-        for m in (m for _, messages in results for m in messages):
-            self.report({'WARNING'}, m)
+        for _, messages in results:
+            for m in messages:
+                self.report({'WARNING'}, m)
         count = sum(removed for removed, _ in results)
         self.report({'INFO'}, f"Removed {count} Space Switch(es)")
         return {'FINISHED'} if count else {'CANCELLED'}

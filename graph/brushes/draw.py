@@ -1,9 +1,8 @@
 """Draw."""
 from ..keys import shift_value
-from ..view import IDENTITY, keys_in_brush
 from ..settings import settings
+from ..view import IDENTITY, keys_in_brush
 from .base import DabBrush
-
 
 DRAW_STEP = 0.05  # of the brush Size (px) a key moves per dab at strength 1 and falloff 1
 

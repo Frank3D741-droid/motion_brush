@@ -1,17 +1,31 @@
 """Simplify: remove the key whose removal changes the path least, one key per dab."""
+from ..segment import segment_distance
 from .shared.base import DabBrush
-from .shared.screen import in_brush, keys_with_neighbours, seg_dist, world_radius
+from .shared.screen import in_brush, keys_with_neighbours, world_radius
+
+
+def removal_cost(key_path, frame, neighbours):
+    """How far the path moves when the key is gone."""
+    before, after = neighbours[frame]
+    cost = segment_distance(key_path.world(frame), key_path.world(before), key_path.world(after))
+    return cost
+
+
+def can_remove(key_path, frame, neighbours):
+    if frame not in neighbours or frame in (key_path.cycle or ()):
+        return False
+    return key_path.removable(frame)
 
 
 def dab_simplify(region, key_path, center, r, strength):
-    nb = keys_with_neighbours(key_path)
-    cost = [(seg_dist(key_path.world(f), key_path.world(nb[f][0]), key_path.world(nb[f][1])), f)
-            for f, _ in in_brush(region, key_path, center, r)
-            if f in nb and f not in (key_path.cycle or ()) and key_path.removable(f)]
-    if cost:
-        c, f = min(cost)
-        if c <= world_radius(region, center, r, key_path.world(f)) * strength:
-            key_path.remove(f)
+    neighbours = keys_with_neighbours(key_path)
+    under = in_brush(region, key_path, center, r)
+    costs = [(removal_cost(key_path, f, neighbours), f) for f, _ in under if can_remove(key_path, f, neighbours)]
+    if not costs:
+        return
+    cost, frame = min(costs)
+    if cost <= world_radius(region, center, r, key_path.world(frame)) * strength:
+        key_path.remove(frame)
 
 
 class Simplify(DabBrush):

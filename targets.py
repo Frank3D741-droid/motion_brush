@@ -1,33 +1,37 @@
 """Reading the targets (objects / pose bones): channels, world positions, Jacobians."""
 import bpy
+from bpy_extras import anim_utils
 from mathutils import Matrix
 
 
 def channelbag(idb):
     """The F-Curve container of the data-block's action: the slot's channelbag (Blender 4.4+ layered actions), else
     the action itself (4.2 / 4.3: Action.fcurves)."""
-    ad = idb.animation_data
-    if not (ad and ad.action):
+    animation = idb.animation_data
+    if not (animation and animation.action):
         return None
-    if not hasattr(ad, "action_slot"):
-        return ad.action
-    strips = (s for layer in ad.action.layers for s in layer.strips)
-    return next((bag for s in strips if ad.action_slot and (bag := s.channelbag(ad.action_slot))), None)
+    if not hasattr(animation, "action_slot"):
+        return animation.action
+    bag = anim_utils.action_get_channelbag_for_slot(animation.action, animation.action_slot)
+    return bag
 
 
 def selected_targets(context):
     """The selected pose bones in Pose mode, else the selected objects."""
-    return (context.selected_pose_bones if context.mode == 'POSE' else context.selected_objects) or ()
+    selected = (context.selected_pose_bones if context.mode == 'POSE' else context.selected_objects) or ()
+    return selected
 
 
 def world_pos(target):
-    return target.id_data.matrix_world @ target.head if isinstance(target, bpy.types.PoseBone) \
-        else target.matrix_world.translation.copy()
+    if isinstance(target, bpy.types.PoseBone):
+        return target.id_data.matrix_world @ target.head
+    return target.matrix_world.translation.copy()
 
 
 def world_matrix(target):
-    return target.id_data.matrix_world @ target.matrix if isinstance(target, bpy.types.PoseBone) \
-        else target.matrix_world.copy()
+    if isinstance(target, bpy.types.PoseBone):
+        return target.id_data.matrix_world @ target.matrix
+    return target.matrix_world.copy()
 
 
 def linear_location(target):
@@ -36,11 +40,12 @@ def linear_location(target):
     for Blender's defaults (Inherit Scale Full, Inherit Rotation, Local Location; Relative Parent too); the other
     Inherit Scale modes, no Inherit Rotation or no Local Location do not (Blender transforms location with its own
     parent matrix then). A connected bone ignores its location."""
-    if isinstance(target, bpy.types.PoseBone):
-        b = target.bone
-        return not (target.constraints or b.use_connect) and b.inherit_scale == 'FULL' and b.use_inherit_rotation \
-            and b.use_local_location
-    return not target.constraints
+    if not isinstance(target, bpy.types.PoseBone):
+        return not target.constraints
+    bone = target.bone
+    if target.constraints or bone.use_connect or bone.inherit_scale != 'FULL':
+        return False
+    return bone.use_inherit_rotation and bone.use_local_location
 
 
 def jacobian_from_matrices(target):
@@ -50,8 +55,7 @@ def jacobian_from_matrices(target):
     basis = target.matrix_basis
     if abs(basis.determinant()) < 1e-12:
         return None
-    m = target.id_data.matrix_world @ target.matrix if isinstance(target, bpy.types.PoseBone) else target.matrix_world
-    return (m @ basis.inverted()).to_3x3()
+    return (world_matrix(target) @ basis.inverted()).to_3x3()
 
 
 def jacobian_by_nudges(target, view_layer, base):
@@ -63,9 +67,9 @@ def jacobian_by_nudges(target, view_layer, base):
         target.location[i] -= 1.0
         return d
 
-    cols = [nudge(i) for i in range(3)]
+    columns = [nudge(i) for i in range(3)]
     view_layer.update()
-    return Matrix(cols).transposed()
+    return Matrix(columns).transposed()
 
 
 def update_builtin_paths(context, targets):
@@ -84,4 +88,6 @@ def update_builtin_paths(context, targets):
 def brush_is_active(context):
     """True while the add-on's toolbar tool is the active tool."""
     tool = context.workspace.tools.from_space_view3d_mode(context.mode, create=False)
-    return tool is not None and tool.idname in {"motion_brush.object", "motion_brush.pose"}
+    if tool is None:
+        return False
+    return tool.idname in {"motion_brush.object", "motion_brush.pose"}

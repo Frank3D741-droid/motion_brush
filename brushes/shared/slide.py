@@ -4,19 +4,25 @@ from .screen import in_brush, keys_with_neighbours
 from .start_path import StartPath, slide_to
 
 
+def even_arc_length(key_path, start_path, frame, neighbours):
+    """Where along the path the key would be at constant speed between its neighbours."""
+    a, b = neighbours[frame]
+    u = start_path.arc_length
+    ring = key_path.ring()
+    if ring and frame == ring[0]:  # Cycle seam: the key before End and the key after Start, joined round the seam
+        ua, ub, ta, tb = u[a] - start_path.lens[-1], u[b], a - ring[-1], b - ring[0]
+        return ua + (ub - ua) * (0 - ta) / (tb - ta)
+    return u[a] + (u[b] - u[a]) * (frame - a) / (b - a)
+
+
 def dab_relax(region, key_path, start_path, center, r, strength):
     """Even out the key spacing toward constant speed."""
-    nb = keys_with_neighbours(key_path)
-    ring = key_path.ring()
-    for f, w in ((f, w) for f, w in in_brush(region, key_path, center, r) if f in nb):
-        a, b = nb[f]
-        u = start_path.arc_length
-        if ring and f == ring[0]:  # Cycle seam: the key before End and the key after Start, joined round the seam
-            ua, ub, ta, tb = u[a] - start_path.lens[-1], u[b], a - ring[-1], b - ring[0]
-            target = ua + (ub - ua) * (0 - ta) / (tb - ta)
-        else:
-            target = u[a] + (u[b] - u[a]) * (f - a) / (b - a)  # constant speed
-        slide_to(key_path, start_path, f, u[f] + (target - u[f]) * 0.5 * w * strength)
+    neighbours = keys_with_neighbours(key_path)
+    u = start_path.arc_length
+    for f, w in in_brush(region, key_path, center, r):
+        if f in neighbours:
+            target = even_arc_length(key_path, start_path, f, neighbours)
+            slide_to(key_path, start_path, f, u[f] + (target - u[f]) * 0.5 * w * strength)
 
 
 class SlidesAlongPath(Brush):

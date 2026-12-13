@@ -15,34 +15,39 @@ _owner = object()  # the msgbus subscription's owner
 _state = {"mode": None}  # the mode seen at the last notification
 
 
-def active_tool_of(workspace, mode):
-    """The idname of the tool a 3D View mode has active (None: none remembered)."""
+def has_our_tool(workspace, mode):
+    """A 3D View mode has Motion Brush as its active tool."""
     tool = workspace.tools.from_space_view3d_mode(mode, create=False)
-    return tool.idname if tool else None
+    return bool(tool) and tool.idname.startswith(PREFIX)
 
 
 def remember():
-    """Timer: the mode now (register() and load_post run without a window in their context). Runs once."""
+    """Timer (runs once): the mode now (register() and load_post run without a window in their context)."""
     _state["mode"] = bpy.context.mode if bpy.context.window else None
-    return None
+
+
+def choose_tool(context, mode):
+    """Put the tool on in this mode, in the window's first 3D View."""
+    area = next((a for a in context.window.screen.areas if a.type == 'VIEW_3D'), None)
+    if not area:
+        return
+    region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+    if not region:
+        return
+    with context.temp_override(window=context.window, area=area, region=region):
+        bpy.ops.wm.tool_set_by_id(name=PREFIX + mode.lower())
 
 
 def follow():
-    """Timer: put the tool on in the new mode when the previous mode had it active. Returns None (runs once)."""
+    """Timer (runs once): put the tool on in the new mode when the previous mode had it active."""
     context = bpy.context
     previous, mode = _state["mode"], context.mode
     _state["mode"] = mode
     if context.window is None or previous == mode or {previous, mode} - set(MODES):
-        return None
+        return
     workspace = context.workspace
-    if (active_tool_of(workspace, previous) or "").startswith(PREFIX) \
-            and not (active_tool_of(workspace, mode) or "").startswith(PREFIX):
-        area = next((a for a in context.window.screen.areas if a.type == 'VIEW_3D'), None)
-        region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
-        if region:
-            with context.temp_override(window=context.window, area=area, region=region):
-                bpy.ops.wm.tool_set_by_id(name=PREFIX + mode.lower())
-    return None
+    if has_our_tool(workspace, previous) and not has_our_tool(workspace, mode):
+        choose_tool(context, mode)
 
 
 def on_mode_change():

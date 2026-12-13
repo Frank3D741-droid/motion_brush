@@ -9,33 +9,45 @@ import numpy as np
 from mathutils import Vector
 
 from ..constants import CURVE_SIDES
-from ..properties import user_settings, file_settings
+from ..properties import cycle_setting, user_settings
 from .pinch import to_world
 from .shared.base import GestureBrush
-from .shared.screen import screen_array
+from .shared.screen import editable_frames, screen_array
 
 SPACING = 3.0  # px between the points of the drawn curve
 TAIL = 3.0  # of the Retrace Distance: the last stretch of the curve is not "earlier" (the mouse is just leaving it)
 
 
+def retraced(points, p, retrace):
+    """The curve erased back to p, when p is within retrace px of an earlier part of it; else None."""
+    xy = np.array([[q.x, q.y] for q in points])
+    a, b = xy[:-1], xy[1:]
+    along = np.r_[0.0, np.cumsum(np.linalg.norm(b - a, axis=1))]
+    earlier = np.flatnonzero(along[1:] <= along[-1] - TAIL * retrace)  # the segments clear of the tail
+    if not len(earlier):
+        return None
+    a, b = a[earlier], b[earlier]
+    ab = b - a
+    mouse = np.array([p.x, p.y])
+    t = np.clip(((mouse - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-12), 0.0, 1.0)
+    foot = a + t[:, None] * ab
+    distance = np.linalg.norm(foot - mouse, axis=1)
+    i = int(distance.argmin())
+    if distance[i] >= retrace:
+        return None
+    return points[:earlier[i] + 1] + [Vector(foot[i])]
+
+
 def draw_on(points, p, retrace):
-    """The curve (list of Vectors) after the mouse moved to p: erased back to p when p is within retrace px of an
-    earlier part of it (retrace 0: never), else p added once it is SPACING px from the end."""
+    """The curve (list of Vectors) after the mouse moved to p: erased back to p (retrace 0: never), else p added
+    once it is SPACING px from the end."""
     if retrace > 0 and len(points) >= 3:
-        xy = np.array([[q.x, q.y] for q in points])
-        a, b = xy[:-1], xy[1:]
-        along = np.r_[0.0, np.cumsum(np.linalg.norm(b - a, axis=1))]
-        earlier = np.flatnonzero(along[1:] <= along[-1] - TAIL * retrace)  # the segments clear of the tail
-        if len(earlier):
-            a, b = a[earlier], b[earlier]
-            ab = b - a
-            t = np.clip(((np.array([p.x, p.y]) - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-12), 0.0, 1.0)
-            foot = a + t[:, None] * ab
-            dist = np.linalg.norm(foot - np.array([p.x, p.y]), axis=1)
-            i = int(dist.argmin())
-            if dist[i] < retrace:
-                return points[:earlier[i] + 1] + [Vector(foot[i])]
-    return points + [p.copy()] if (p - points[-1]).length >= SPACING else points
+        erased = retraced(points, p, retrace)
+        if erased is not None:
+            return erased
+    if (p - points[-1]).length < SPACING:
+        return points
+    return points + [p.copy()]
 
 
 def nearest_on_curve(points, curve):
@@ -48,24 +60,38 @@ def nearest_on_curve(points, curve):
     d2 = ((points[:, None, :] - foot) ** 2).sum(2)
     i, rows = d2.argmin(1), np.arange(len(points))
     q = foot[rows, i]
-    side = np.sign(ab[i, 0] * (points[:, 1] - q[:, 1]) - ab[i, 1] * (points[:, 0] - q[:, 0]))
-    at_end = ((i == 0) & (raw[rows, i] < 0.0)) | ((i == len(ab) - 1) & (raw[rows, i] > 1.0))
-    return q, np.sqrt(d2[rows, i]), side, at_end
+    offset = points - q
+    side = np.sign(ab[i, 0] * offset[:, 1] - ab[i, 1] * offset[:, 0])
+    before_start = (i == 0) & (raw[rows, i] < 0.0)
+    past_end = (i == len(ab) - 1) & (raw[rows, i] > 1.0)
+    distance = np.sqrt(d2[rows, i])
+    return q, distance, side, before_start | past_end
+
+
+def on_side(which, side):
+    """Which keys the Side setting takes."""
+    if side == 'RIGHT':
+        return which <= 0
+    if side == 'LEFT':
+        return which >= 0
+    return np.ones(len(which), bool)
 
 
 def project(region, key_path, curve, side):
     """Move the editable keys alongside the curve onto it. side: BOTH, RIGHT or LEFT."""
-    frames = [f for f in key_path.sampled_frames() if f not in key_path.protected]
+    frames = editable_frames(key_path)
     if not frames:
         return
     world = np.array([key_path.world(f) for f in frames])
     points, ok = screen_array(region, world)
-    q, dist, which, at_end = nearest_on_curve(points, curve)
-    wanted = {'BOTH': np.ones(len(frames), bool), 'RIGHT': which <= 0, 'LEFT': which >= 0}[side]
-    pick = np.flatnonzero(ok & ~at_end & wanted & (dist > 1e-6))
-    if len(pick):
-        for i, d in zip(pick, to_world(region, world[pick], q[pick]) - world[pick]):
-            key_path.write(frames[i], key_path.location[frames[i]] + key_path.channel_offset(frames[i], Vector(d)))
+    q, distance, which, at_end = nearest_on_curve(points, curve)
+    pick = np.flatnonzero(ok & ~at_end & on_side(which, side) & (distance > 1e-6))
+    if not len(pick):
+        return
+    deltas = to_world(region, world[pick], q[pick]) - world[pick]
+    for i, delta in zip(pick, deltas):
+        frame = frames[i]
+        key_path.write(frame, key_path.location[frame] + key_path.channel_offset(frame, Vector(delta)))
 
 
 class CurveProject(GestureBrush):
@@ -73,12 +99,11 @@ class CurveProject(GestureBrush):
         self.gesture = draw_on(self.gesture, self.stroke.pos, user_settings().curve_retrace)
 
     def cycle_option(self, context):
-        """Like Line Project: the Brush Option key cycles the Side setting during the stroke (kept for the next stroke)."""
-        ids = [s[0] for s in CURVE_SIDES]
-        user_settings().curve_side = ids[(ids.index(user_settings().curve_side) + 1) % len(ids)]
+        """Like Line Project: the Brush Option key cycles Side during the stroke (kept for the next stroke)."""
+        cycle_setting("curve_side", CURVE_SIDES)
         return True
 
     def apply(self, key_path):
         if len(self.gesture) > 1:
-            project(self.stroke.region, key_path, np.array([[p.x, p.y] for p in self.gesture]),
-                    user_settings().curve_side)
+            curve = np.array([[p.x, p.y] for p in self.gesture])
+            project(self.stroke.region, key_path, curve, user_settings().curve_side)

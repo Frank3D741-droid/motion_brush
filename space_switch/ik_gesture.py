@@ -2,6 +2,7 @@
 the pole should go, and release (ik.pole_points: the nearest place to it that changes nothing). An object gets its
 World Transform empty (Same Place) when it has none; a bone only through its empty."""
 import math
+from typing import ClassVar
 
 import bpy
 import gpu
@@ -15,11 +16,15 @@ from .fk_gesture import draw_chain, nearest
 from .ik import chain_refusal, make_chain, pole_points
 from .setup import cannot_key, crowded
 
+RING_STEPS = 24
+RING_RADIUS = 9  # px
+
 
 def released_point(op):
     """The mouse in the world, at the depth of the chain's middle joint: where the drag lets go."""
     middle = op.chain[len(op.chain) // 2].matrix_world.translation
-    return region_2d_to_location_3d(op.region, op.region.data, op.mouse, middle)
+    point = region_2d_to_location_3d(op.region, op.region.data, op.mouse, middle)
+    return point
 
 
 def pole_preview(op):
@@ -28,18 +33,32 @@ def pole_preview(op):
         return None
     points = [(op.picked.get(o) or o).matrix_world.translation.copy() for o in op.chain]
     f = bpy.context.scene.frame_current
-    return points[len(points) // 2], pole_points({f: points}, [f], released_point(op), f)[f]
+    preview = points[len(points) // 2], pole_points({f: points}, [f], released_point(op), f)[f]
+    return preview
+
+
+def pole_on_screen(op):
+    """pole_preview in region points, or None when there is none or it is not on screen."""
+    if bpy.context.region != op.region:
+        return None
+    found = pole_preview(op)
+    if not found:
+        return None
+    ends = [location_3d_to_region_2d(op.region, op.region.data, p) for p in found]
+    return ends if all(ends) else None
 
 
 def draw_ik(op):
-    """The chain so far and, from three joints on, where the pole would go: a ring, with a line from the middle joint."""
+    """The chain so far and, from three joints on, where the pole would go: a ring, with a line from the middle
+    joint."""
     draw_chain(op)
-    found = pole_preview(op) if bpy.context.region == op.region else None
-    ends = [location_3d_to_region_2d(op.region, op.region.data, p) for p in found] if found else []
-    if not (ends and all(ends)):
+    ends = pole_on_screen(op)
+    if not ends:
         return
     middle, pole = ends
-    ring = [pole + Vector((math.cos(t), math.sin(t))) * 9 for t in (i * math.tau / 24 for i in range(25))]
+    angles = (i * math.tau / RING_STEPS for i in range(RING_STEPS + 1))
+    directions = (Vector((math.cos(t), math.sin(t))) for t in angles)
+    ring = [pole + direction * RING_RADIUS for direction in directions]
     shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     shader.uniform_float("color", (1.0, 0.55, 0.2, 1.0))
     batch_for_shader(shader, 'LINE_STRIP', {"pos": [p.to_3d() for p in ring]}).draw(shader)
@@ -53,15 +72,16 @@ class MOTION_BRUSH_OT_ik(bpy.types.Operator):
                       "Back")
     bl_idname = "motion_brush.ik"
     bl_label = "IK"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options: ClassVar = {'REGISTER', 'UNDO'}
 
     names: bpy.props.StringProperty(options={'SKIP_SAVE', 'HIDDEN'})  # root first, "\n" separated
-    point: bpy.props.FloatVectorProperty(subtype='TRANSLATION', options={'SKIP_SAVE', 'HIDDEN'})  # where the drag let go
+    point: bpy.props.FloatVectorProperty(subtype='TRANSLATION', options={'SKIP_SAVE', 'HIDDEN'})  # where it let go
 
     @classmethod
     def poll(cls, context):
         """Only with the IK brush chosen; otherwise the click goes on to the brush stroke."""
-        return context.mode == 'OBJECT' and session_settings().brush == 'IK' and user_settings().space_switch
+        chosen = context.mode == 'OBJECT' and session_settings().brush == 'IK' and user_settings().space_switch
+        return chosen
 
     def invoke(self, context, event):
         if not (context.region and context.region.type == 'WINDOW'):
@@ -73,7 +93,8 @@ class MOTION_BRUSH_OT_ik(bpy.types.Operator):
         self.collect()
         self.handle = bpy.types.SpaceView3D.draw_handler_add(draw_ik, (self,), 'WINDOW', 'POST_PIXEL')
         context.workspace.status_text_set("IK: drag across the selected objects, root first, through the middle joints "
-                                          "to the end, then on to where the pole should go  |  Esc / right-click cancel")
+                                          "to the end, then on to where the pole should go  |  "
+                                          "Esc / right-click cancel")
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -97,20 +118,25 @@ class MOTION_BRUSH_OT_ik(bpy.types.Operator):
             self.region.tag_redraw()
         elif event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             self.end(context)
-            if len(self.chain) < 3:
-                self.report({'WARNING'}, "Drag across at least three selected objects: the root, a middle joint, the end")
-                return {'CANCELLED'}
-            self.point = released_point(self)
-            self.names = "\n".join(o.name for o in self.chain)
-            return self.execute(context)
+            return self.finish(context)
         return {'RUNNING_MODAL'}
+
+    def finish(self, context):
+        if len(self.chain) < 3:
+            self.report({'WARNING'}, "Drag across at least three selected objects: the root, a middle joint, the end")
+            return {'CANCELLED'}
+        self.point = released_point(self)
+        self.names = "\n".join(o.name for o in self.chain)
+        return self.execute(context)
 
     def execute(self, context):
         objects = [bpy.data.objects[n] for n in self.names.split("\n") if n]
-        if why := cannot_key(objects) or chain_refusal(context, objects):
+        why = cannot_key(objects) or chain_refusal(context, objects)
+        if why:
             self.report({'WARNING'}, why)  # before anything is made
             return {'CANCELLED'}
-        if warning := crowded([o for o, e in carriers(objects).items() if e is None]):
+        warning = crowded([o for o, e in carriers(objects).items() if e is None])
+        if warning:
             self.report({'WARNING'}, warning)
         empty = with_empties(context, objects)
         link, result = make_chain(context, [empty[o] for o in objects], Vector(self.point))
@@ -121,6 +147,7 @@ class MOTION_BRUSH_OT_ik(bpy.types.Operator):
         for o in context.view_layer.objects:  # the ones to brush
             o.select_set(o in (root, end, pole))
         context.view_layer.objects.active = end
-        self.report({'WARNING' if result > 1e-4 else 'INFO'},
-                    f"IK: {len(objects)} joints, {len(objects) - 2} following, what is shown changed at most {result:.6f}")
+        level = 'WARNING' if result > 1e-4 else 'INFO'
+        joints = f"{len(objects)} joints, {len(objects) - 2} following"
+        self.report({level}, f"IK: {joints}, what is shown changed at most {result:.6f}")
         return {'FINISHED'}

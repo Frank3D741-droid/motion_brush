@@ -12,15 +12,20 @@ class SlideGrab(SlidesAlongPath, HeldBrush):
 
     def pick(self, reach):
         """(key path, start path, frame, screen distance, screen tangent, arc length per px), all fixed at the press."""
+        return list(self.near_keys(reach))
+
+    def near_keys(self, reach):
         region = self.stroke.region
-        return [(t, g, f, d, *screen_tangent(region, g, g.arc_length[f]))
-                for t, g in self.start_paths.items()
-                for _, f, d in keys_near(region, [t], self.stroke.start, reach)]
+        for t, start_path in self.start_paths.items():
+            for _, f, distance in keys_near(region, [t], self.stroke.start, reach):
+                tangent, scale = screen_tangent(region, start_path, start_path.arc_length[f])
+                yield t, start_path, f, distance, tangent, scale
 
     def move_held(self, q, r, strength):
         """Incremental like Grab: each step slides the keys by (this - previous mouse) along their stroke-start
         tangents, from where they are now. Weight = strength × falloff (distance from the press / size)."""
         step = q - self.prev
-        for t, g, f, dist, d, scale in self.held:
-            if d:
-                slide_to(t, g, f, g.arc_length[f] + step.dot(d) * scale * falloff(dist / r) * strength)
+        for t, start_path, f, distance, tangent, scale in self.held:
+            if tangent:
+                moved = step.dot(tangent) * scale * falloff(distance / r) * strength
+                slide_to(t, start_path, f, start_path.arc_length[f] + moved)

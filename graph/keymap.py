@@ -1,19 +1,21 @@
 """The Graph Editor's keys, in one place. Only the key that switches Brush Mode on always works; the others only
 while it is on, so otherwise they are Blender's. Change them here or in the sidebar's Hotkeys panel."""
+from typing import ClassVar
+
 import bpy
 
-from ..runs import runs_where
+from ..runs import groups
 from .brushes import EASINGS, NO_STRENGTH, SIDED, SIZELESS
 from .mode import STATE, redraw_graph_editors
 from .settings import ADDON, settings
-from .table import BRUSH_INDEX, BRUSHES, BRUSH_KEYS
+from .table import BRUSH_INDEX, BRUSH_KEYS, BRUSHES
 
 
 class WhileOn:
-    bl_options = {'INTERNAL'}
+    bl_options: ClassVar = {'INTERNAL'}
 
     @classmethod
-    def poll(cls, context):
+    def poll(cls, _context):
         return STATE.running
 
 
@@ -36,10 +38,11 @@ class MOTION_BRUSH_OT_graph_key_radial(WhileOn, bpy.types.Operator):
     prop: bpy.props.StringProperty(default="size")
 
     def invoke(self, context, event):
-        if settings().brush in (SIZELESS if self.prop == "size" else NO_STRENGTH):
+        unused = SIZELESS if self.prop == "size" else NO_STRENGTH
+        if settings().brush in unused:
             return {'PASS_THROUGH'}
-        bpy.ops.wm.radial_control('INVOKE_DEFAULT',
-                                  data_path_primary=f'preferences.addons["{ADDON}"].preferences.graph.{self.prop}')
+        path = f'preferences.addons["{ADDON}"].preferences.graph.{self.prop}'
+        bpy.ops.wm.radial_control('INVOKE_DEFAULT', data_path_primary=path)
         return {'FINISHED'}
 
 
@@ -78,38 +81,56 @@ KEY_CLASSES = (MOTION_BRUSH_OT_graph_key_brush, MOTION_BRUSH_OT_graph_key_radial
                MOTION_BRUSH_OT_graph_key_stabilize)
 
 # (operator, key, Shift, properties)
-KEYMAP = (("motion_brush.graph_mode", 'Z', False, {}),
-          *(("motion_brush.graph_key_brush", key, False, {"brush": brush}) for key, brush in BRUSH_KEYS),
-          ("motion_brush.graph_key_radial", 'F', False, {"prop": "size"}),
-          ("motion_brush.graph_key_radial", 'F', True, {"prop": "strength"}),
-          ("motion_brush.graph_key_option", 'V', False, {"second": False}),
-          ("motion_brush.graph_key_option", 'V', True, {"second": True}),
-          ("motion_brush.graph_key_stabilize", 'S', True, {}))
+KEYMAP = (
+    ("motion_brush.graph_mode", 'Z', False, {}),
+    *(("motion_brush.graph_key_brush", key, False, {"brush": brush}) for key, brush in BRUSH_KEYS),
+    ("motion_brush.graph_key_radial", 'F', False, {"prop": "size"}),
+    ("motion_brush.graph_key_radial", 'F', True, {"prop": "strength"}),
+    ("motion_brush.graph_key_option", 'V', False, {"second": False}),
+    ("motion_brush.graph_key_option", 'V', True, {"second": True}),
+    ("motion_brush.graph_key_stabilize", 'S', True, {}),
+)
+OUR_OPERATORS = [entry[0] for entry in KEYMAP]
 
 
 def key_label(kmi):
     """Display name of one of these key map items (the Hotkeys panel)."""
-    name = kmi.idname.rpartition("graph_")[2]
-    if name == "key_brush":
-        return BRUSHES[BRUSH_INDEX[kmi.properties.brush]][1]
-    if name == "key_radial":
-        return "Size" if kmi.properties.prop == "size" else "Strength"
-    if name == "key_option":
-        return "Brush Option (Direction)" if kmi.properties.second else "Brush Option"
-    return {"mode": "Brush Mode on / off", "key_stabilize": "Stabilize Stroke"}.get(name, kmi.name)
+    match kmi.idname.rpartition("graph_")[2]:
+        case "key_brush":
+            return BRUSHES[BRUSH_INDEX[kmi.properties.brush]][1]
+        case "key_radial":
+            name = "Size" if kmi.properties.prop == "size" else "Strength"
+            return name
+        case "key_option":
+            name = "Brush Option (Direction)" if kmi.properties.second else "Brush Option"
+            return name
+        case "mode":
+            return "Brush Mode on / off"
+        case "key_stabilize":
+            return "Stabilize Stroke"
+        case _:
+            return kmi.name
+
+
+# the Hotkeys panel's groups: 0 Brush Mode, 1 the settings of the current brush, 2 choosing a brush
+GROUPS = {"motion_brush.graph_mode": 0, "motion_brush.graph_key_brush": 2}
 
 
 def key_group(kmi):
-    return {"motion_brush.graph_mode": 0, "motion_brush.graph_key_brush": 2}.get(kmi.idname, 1)
+    return GROUPS.get(kmi.idname, 1)
+
+
+def row_order(kmi):
+    order = key_group(kmi), key_label(kmi).casefold(), kmi.shift
+    return order
 
 
 def user_keys():
-    """(key map, its Motion Brush items: one list per group, each A to Z by the name shown) from the user's key
-    configuration. Groups: 0 Brush Mode, 1 the settings of the current brush, 2 choosing a brush."""
+    """(the Graph Editor key map of the user's key configuration, Motion Brush's items in it: one list per group,
+    each A to Z by the name shown)."""
     keymap = bpy.context.window_manager.keyconfigs.user.keymaps.get("Graph Editor")
-    order = [k[0] for k in KEYMAP]
-    items = [k for k in keymap.keymap_items if k.idname in order] if keymap else []
-    ordered = sorted(items, key=lambda k: (key_group(k), key_label(k).casefold(), k.shift))
-    return keymap, [rows for _, rows in runs_where(ordered, key_group)]
-
-
+    if not keymap:
+        return None, []
+    ours = (kmi for kmi in keymap.keymap_items if kmi.idname in OUR_OPERATORS)
+    ordered = sorted(ours, key=row_order)
+    return keymap, groups(ordered, key_group)

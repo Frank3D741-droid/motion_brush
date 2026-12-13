@@ -6,28 +6,46 @@ import bpy
 from mathutils import Vector
 
 from ..falloff import falloff
-
+from ..segment import segment_param
 
 IDENTITY = (lambda frame: frame, 1.0, 0.0)  # (time to drawn frame, value scale, value offset): drawn as stored
 
 
+# ---- who a curve animates
+
 def action_users(actions):
     """{action pointer: a data-block whose animation data uses it} (4.2 / 4.3)."""
-    return {action.as_pointer(): user for action, users in bpy.data.user_map(subset=set(actions)).items()
-            for user in users if getattr(getattr(user, "animation_data", None), "action", None) == action}
+    users_of = bpy.data.user_map(subset=set(actions))
+
+    def assigned(user, action):
+        has_it = getattr(getattr(user, "animation_data", None), "action", None) == action
+        return has_it
+
+    return {action.as_pointer(): user
+            for action, users in users_of.items()
+            for user in users if assigned(user, action)}
 
 
 def action_channelbags(actions):
-    return (bag for act in actions for layer in act.layers for strip in layer.strips for bag in strip.channelbags)
+    """Every channelbag of the actions (Blender 4.4+; callers handle 4.2 / 4.3, which have none). anim_utils only looks
+    up the channelbag of a known slot; here the slot is what we are looking for."""
+    for action in actions:
+        for layer in action.layers:
+            for strip in layer.strips:
+                yield from strip.channelbags
 
 
 def curve_owner(fc):
     """The data-block fc animates (object, armature pose, light, material, shape keys ...): a user of the action slot
     whose channelbag holds fc (an action is shared by slots: the action alone can name the wrong one), or None."""
-    if not hasattr(fc.id_data, "layers"):  # 4.2 / 4.3: no slots, the action belongs to whoever uses it
-        return action_users([fc.id_data]).get(fc.id_data.as_pointer())
-    bag = next((bag for bag in action_channelbags([fc.id_data]) if any(f == fc for f in bag.fcurves)), None)
-    return next(iter(bag.slot.users()), None) if bag and bag.slot else None
+    action = fc.id_data
+    if not hasattr(action, "layers"):  # 4.2 / 4.3: no slots, the action belongs to whoever uses it
+        return action_users([action]).get(action.as_pointer())
+    holding = (bag for bag in action_channelbags([action]) if any(f == fc for f in bag.fcurves))
+    bag = next(holding, None)
+    if not (bag and bag.slot):
+        return None
+    return next(iter(bag.slot.users()), None)
 
 
 def curve_owners(curves):
@@ -36,47 +54,70 @@ def curve_owners(curves):
     actions = {fc.id_data.as_pointer(): fc.id_data for fc in curves}.values()
     if curves and not hasattr(curves[0].id_data, "layers"):  # 4.2 / 4.3
         users = action_users(list(actions))
-        return {fc.as_pointer(): users.get(fc.id_data.as_pointer()) for fc in curves}
-    return {f.as_pointer(): next(iter(bag.slot.users()), None) for bag in action_channelbags(actions) if bag.slot for f in bag.fcurves}
+        owners = {fc.as_pointer(): users.get(fc.id_data.as_pointer()) for fc in curves}
+        return owners
+    owners = {}
+    for bag in action_channelbags(actions):
+        if bag.slot:
+            owner = next(iter(bag.slot.users()), None)
+            owners.update((f.as_pointer(), owner) for f in bag.fcurves)
+    return owners
 
 
-def unit_scale(fc, owner, context):
-    """Stored value × this = drawn value without Normalize: degrees for a property with a rotation unit (Euler,
-    axis-angle angle ..., or a custom property of subtype Angle / Euler) while the scene's rotation unit is Degrees,
-    else 1. Length units and Unit Scale do not change the drawing."""
-    if context.scene.unit_settings.system_rotation != 'DEGREES' or owner is None:
-        return 1.0
-    data_path = fc.data_path
+# ---- how a curve is drawn
+
+def has_rotation_unit(owner, data_path):
+    """The property is a rotation: by its unit, or a custom property of subtype Angle / Euler."""
     custom = data_path.endswith('"]')  # a custom property: ["prop"], pose.bones["Bone"]["prop"]
     cut = data_path.rfind('["')
     path, name = (data_path[:cut], data_path[cut + 2:-2]) if custom else data_path.rpartition(".")[::2]
+    holder = owner.path_resolve(path) if path else owner
+    if custom:  # its UI subtype
+        subtype_is_angle = holder.id_properties_ui(name).as_dict().get("subtype") in {'ANGLE', 'EULER'}
+        return subtype_is_angle
+    return holder.bl_rna.properties[name].unit == 'ROTATION'
+
+
+def unit_scale(fc, owner, context):
+    """Stored value × this = drawn value without Normalize: degrees for a property with a rotation unit while the
+    scene's rotation unit is Degrees, else 1. Length units and Unit Scale do not change the drawing."""
+    if context.scene.unit_settings.system_rotation != 'DEGREES' or owner is None:
+        return 1.0
     try:
-        holder = owner.path_resolve(path) if path else owner
-        if custom:  # its UI subtype
-            rotation = holder.id_properties_ui(name).as_dict().get("subtype") in {'ANGLE', 'EULER'}
-        else:
-            rotation = holder.bl_rna.properties[name].unit == 'ROTATION'
+        rotation = has_rotation_unit(owner, fc.data_path)
     except (AttributeError, ValueError, KeyError, TypeError):
         return 1.0
     return math.degrees(1.0) if rotation else 1.0
 
 
-def normalize_mapping(fc):
-    """(scale, offset) of the Graph Editor's Normalize: the curve's range from its keys and sampled Bezier / Back /
-    Elastic segments mapped to -1 .. 1 (as Blender's normalization_factor_get)."""
+def drawn_values(fc):
+    """The values Normalize looks at: the keys, and Bezier / Back / Elastic segments sampled."""
     kps, values = fc.keyframe_points, []
     for i, k in enumerate(kps):
-        prev = kps[i - 1] if i else None
-        if prev is None or prev.interpolation not in {'BEZIER', 'BACK', 'ELASTIC'}:
-            values += [k.co.y] + ([prev.co.y] if prev else [])
+        previous = kps[i - 1] if i else None
+        if previous is None or previous.interpolation not in {'BEZIER', 'BACK', 'ELASTIC'}:
+            values += [k.co.y] + ([previous.co.y] if previous else [])
             continue
-        steps = min(int(5.0 * (k.co - prev.co).length), 32)
-        values += [prev.co.y] if steps < 2 else \
-            [fc.evaluate(prev.co.x + (k.co.x - prev.co.x) * j / steps) for j in range(steps + 1)]
+        start, end = previous.co.x, k.co.x
+        steps = min(int(5.0 * (k.co - previous.co).length), 32)
+        if steps < 2:
+            values.append(previous.co.y)
+        else:
+            sampled = (start + (end - start) * j / steps for j in range(steps + 1))
+            values += [fc.evaluate(frame) for frame in sampled]
+    return values
+
+
+def normalize_mapping(fc):
+    """(scale, offset) of the Graph Editor's Normalize: the curve's range mapped to -1 .. 1 (as Blender's
+    normalization_factor_get)."""
+    values = drawn_values(fc)
     if not values:  # a curve with no keys: nothing drawn to map
         return 1.0, 0.0
-    lo, hi = min(values), max(values)
-    return (2.0 / (hi - lo), -lo - (hi - lo) / 2.0) if lo < hi else (1.0, -lo)
+    low, high = min(values), max(values)
+    if low >= high:
+        return 1.0, -low
+    return 2.0 / (high - low), -low - (high - low) / 2.0
 
 
 def display_mapping(fc, context, normalized, owner=None):
@@ -88,6 +129,8 @@ def display_mapping(fc, context, normalized, owner=None):
     scale, offset = normalize_mapping(fc) if normalized else (unit_scale(fc, owner, context), 0.0)
     return time, scale, offset
 
+
+# ---- keys on screen
 
 def key_coords(fc):
     """(frames, values) of fc's keys in one bulk read (foreach_get: much faster than one key at a time)."""
@@ -102,13 +145,20 @@ def screen_map(view2d):
     pixels and costs a call per point)."""
     (x0, y0), (x1, y1) = view2d.region_to_view(0.0, 0.0), view2d.region_to_view(1000.0, 1000.0)
     sx, sy = 1000.0 / (x1 - x0), 1000.0 / (y1 - y0)
-    return lambda x, y: Vector(((x - x0) * sx, (y - y0) * sy))
+
+    def to_screen(x, y):
+        return Vector(((x - x0) * sx, (y - y0) * sy))
+
+    return to_screen
 
 
 def stored_frames(view2d, mapping, *xs):
     """Screen x -> stored (action) frame, through the NLA tweak mapping (linear: its slope and offset)."""
     t0, t1 = mapping[0](0.0), mapping[0](1.0)
-    return [(view2d.region_to_view(x, 0.0)[0] - t0) / ((t1 - t0) or 1.0) for x in xs]
+    slope = (t1 - t0) or 1.0
+    drawn = (view2d.region_to_view(x, 0.0)[0] for x in xs)
+    frames = [(frame - t0) / slope for frame in drawn]
+    return frames
 
 
 def key_points(view2d, fc, mapping, indices, coords=None):
@@ -116,15 +166,22 @@ def key_points(view2d, fc, mapping, indices, coords=None):
     key_coords(fc) if already read."""
     frames, values = coords or key_coords(fc)
     to_screen, (time, scale, offset) = screen_map(view2d), mapping
-    return {i: to_screen(time(frames[i]), (values[i] + offset) * scale) for i in indices}
+
+    def point(i):
+        return to_screen(time(frames[i]), (values[i] + offset) * scale)
+
+    points = {i: point(i) for i in indices}
+    return points
 
 
 def keys_near(view2d, fc, x_lo, x_hi, mapping=IDENTITY, coords=None):
     """Indices of fc's keys drawn between two screen x's: keys are sorted by frame, so a binary search; what follows
     costs what is near, though reading the keys goes over the whole curve (once: pass coords on)."""
     frames = (coords or key_coords(fc))[0]
-    lo, hi = sorted(stored_frames(view2d, mapping, x_lo, x_hi))
-    return range(bisect.bisect_left(frames, lo - 1e-6), bisect.bisect_right(frames, hi + 1e-6))
+    low, high = sorted(stored_frames(view2d, mapping, x_lo, x_hi))
+    first = bisect.bisect_left(frames, low - 1e-6)
+    past = bisect.bisect_right(frames, high + 1e-6)
+    return range(first, past)
 
 
 def keys_in_brush(view2d, fc, center, r, preset='SMOOTH', mapping=IDENTITY, band=False, coords=None):
@@ -132,13 +189,19 @@ def keys_in_brush(view2d, fc, center, r, preset='SMOOTH', mapping=IDENTITY, band
     display_mapping). band: by the sideways (time) distance only, for the Time brushes: where the mouse is above
     or below the curve does not change how much it moves."""
     coords = coords or key_coords(fc)
-    pts = key_points(view2d, fc, mapping, keys_near(view2d, fc, center.x - r, center.x + r, mapping, coords), coords)
-    dist = ((i, abs(p.x - center.x) if band else (p - center).length) for i, p in pts.items())
-    return [(i, falloff(d / r, preset)) for i, d in dist if d < r]
+    near = keys_near(view2d, fc, center.x - r, center.x + r, mapping, coords)
+    points = key_points(view2d, fc, mapping, near, coords)
+
+    def distance(p):
+        return abs(p.x - center.x) if band else (p - center).length
+
+    distances = ((i, distance(p)) for i, p in points.items())
+    weights = [(i, falloff(d / r, preset)) for i, d in distances if d < r]
+    return weights
 
 
 def segment_distance(p, a, b):
-    """Screen distance from p to the segment a-b."""
-    ab = b - a
-    t = 0.0 if ab.length_squared == 0 else min(max((p - a).dot(ab) / ab.length_squared, 0.0), 1.0)
-    return (p - (a + ab * t)).length
+    """Screen distance from p to the segment a-b. Not segment.segment_distance: a.lerp(b, t) rounds differently, and
+    where keys cost exactly the same to remove Simplify then picks another one."""
+    nearest = a + (b - a) * segment_param(p, a, b)
+    return (p - nearest).length

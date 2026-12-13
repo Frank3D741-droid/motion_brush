@@ -9,22 +9,29 @@ third twice as far as the first.
 numpy over the keys inside the brush only: key positions are kept per track (updated for the keys a dab moves), the
 nearest point on the line is one keys × segments array, and the screen points go back to world at each key's own view
 depth in one matrix product."""
+from typing import NamedTuple
+
 import numpy as np
 from mathutils import Vector
 
-from ..properties import user_settings, file_settings
+from ..properties import user_settings
 from .shared.base import DabBrush
-from .shared.screen import falloff, screen_array
+from .shared.screen import editable_frames, falloff, screen_array
 
 GATHER_STEP = 1.0  # of the way to the line per dab at strength 1, full falloff: one pass lands on it (Line Project)
 SPREAD_STEP = 0.1  # of the brush radius per dab at strength 1 and full falloff
-ON_THE_LINE = 1.0  # px: a key closer than this has no side of its own (see Pinch.move_keys)
+ON_THE_LINE = 1.0  # px: a key closer than this has no side of its own (see spread_from)
 
+
+# ---- geometry (numpy, region pixels)
 
 def reference_points(key_path):
     """(n×3) world points of the path: the path cache's every frame, else the keys."""
     pts = key_path.path_array()[1]
-    return pts if len(pts) > 1 else np.array([key_path.world(f) for f in key_path.sampled_frames()])
+    if len(pts) > 1:
+        return pts
+    key_points = np.array([key_path.world(f) for f in key_path.sampled_frames()])
+    return key_points
 
 
 def polyline(region, key_path):
@@ -86,94 +93,132 @@ def to_world(region, old_world, new_region_points):
     return w[:, :3] / w[:, 3:4]
 
 
+# ---- the tracks under the brush
+
 class TrackKeys:
     """One track's editable keys: frames, world positions (kept up to date), the track's rank (Spread: its side, and
     how far: the 3rd track twice as far as the 1st, so the strands do not lie on each other)."""
 
     def __init__(self, key_path, rank):
-        self.frames = [f for f in key_path.sampled_frames() if f not in key_path.protected]
+        self.frames = editable_frames(key_path)
         self.index = {f: i for i, f in enumerate(self.frames)}
         self.world = np.array([key_path.world(f) for f in self.frames]).reshape(-1, 3)
         self.rank = rank
 
     def refresh(self, key_path, frames):
         """World positions of the keys that moved (and the ones moving with them: mirror, cycle ends)."""
-        alone = not (key_path.mirror or key_path.seam())  # then only the moved keys changed
-        for f in frames if alone else {g for f in frames for g in key_path.with_mirror_keys(f)}:
+        if key_path.mirror or key_path.seam():
+            frames = {g for f in frames for g in key_path.with_mirror_keys(f)}
+        for f in frames:
             if f in self.index:
                 self.world[self.index[f]] = key_path.world(f)
 
 
+class UnderBrush(NamedTuple):
+    """One track's keys inside the brush."""
+    key_path: object
+    keys: TrackKeys
+    inside: np.ndarray  # indices into keys
+    points: np.ndarray  # their region points
+    falloff: np.ndarray
+    all_points: np.ndarray  # region points of all the track's keys
+
+
+def spread_from(track, line_points, distance):
+    """The points moved away from the line by distance (n); a key on the line: the track's own side."""
+    away = track.points - line_points
+    length = np.linalg.norm(away, axis=1)
+    side = 1.0 if track.keys.rank % 2 == 0 else -1.0
+    own = own_normals(track.all_points)[track.inside] * side
+    has_side = (length > ON_THE_LINE)[:, None]
+    direction = np.where(has_side, away / np.maximum(length, 1e-12)[:, None], own)
+    return track.points + direction * distance[:, None]
+
+
+def write_keys(region, track, moved):
+    """Put the track's keys inside the brush at the region points `moved`, each at its own depth."""
+    keys, key_path = track.keys, track.key_path
+    deltas = to_world(region, keys.world[track.inside], moved) - keys.world[track.inside]
+    frames = [keys.frames[i] for i in track.inside]
+    for f, delta in zip(frames, deltas):
+        key_path.write(f, key_path.location[f] + key_path.channel_offset(f, Vector(delta)))
+    keys.refresh(key_path, frames)
+
+
 class Pinch(DabBrush):
     def press(self, context, event):
-        s = self.stroke
         self.line = None  # Pressed Path: the polyline of the path pressed on; Average Line: none
-        tracks = list(s.key_paths)
+        tracks = list(self.stroke.key_paths)
         if user_settings().pinch_target == 'PATH':
-            candidates = [(t, line) for t in tracks if len(line := polyline(s.region, t)) > 1]
-            if len(tracks) < 2 or not candidates:
+            pressed = self.pressed_path(tracks)
+            if not pressed:
                 return ("Pinch, Pressed Path: select 2 or more objects/bones with location keys and press on the path "
                         "the others gather to (V: Average Line works with one)")
-            point = np.array([s.start.x, s.start.y])[None]
-            reference, self.line = min(candidates, key=lambda c: nearest_on_segments(point, c[1][:-1], c[1][1:])[1][0])
+            reference, self.line = pressed
             tracks = [t for t in tracks if t is not reference]
         self.keys = {t: TrackKeys(t, rank) for rank, t in enumerate(tracks)}
-        super().press(context, event)
+        return super().press(context, event)
+
+    def pressed_path(self, tracks):
+        """(track, polyline) of the path nearest the press, or None (fewer than 2 tracks, or no path on screen)."""
+        lines = ((t, polyline(self.stroke.region, t)) for t in tracks)
+        candidates = [(t, line) for t, line in lines if len(line) > 1]
+        if len(tracks) < 2 or not candidates:
+            return None
+        press = np.array([self.stroke.start.x, self.stroke.start.y])[None]
+
+        def distance(candidate):
+            line = candidate[1]
+            return nearest_on_segments(press, line[:-1], line[1:])[1][0]
+
+        return min(candidates, key=distance)
 
     def apply_dab(self, context, event):
         r, strength = self.stroke.radius_strength(context, event)
-        c = np.array([self.stroke.pos.x, self.stroke.pos.y])
-        under = self.under_brush(c, r)
+        center = np.array([self.stroke.pos.x, self.stroke.pos.y])
+        under = list(self.under_brush(center, r))
         if under:
-            self.move_keys(under, c, r, strength)
+            self.move_keys(under, center, r, strength)
         self.stroke.auto_smooth(context, event)
         self.after_dab(context)
 
-    def under_brush(self, c, r):
-        """[(track, its keys, indices of the keys inside the brush, their region points, falloff, all its region
-        points)] for the tracks that have keys inside."""
-        under = []
+    def under_brush(self, center, r):
+        """UnderBrush for every track that has keys inside."""
         for key_path, keys in self.keys.items():
             if not keys.frames:
                 continue
             points, ok = screen_array(self.stroke.region, keys.world)
-            dist = np.sqrt(((points - c) ** 2).sum(1))
-            inside = np.flatnonzero(ok & (dist < r))
+            distance = np.sqrt(((points - center) ** 2).sum(1))
+            inside = np.flatnonzero(ok & (distance < r))
             if len(inside):
-                under.append((key_path, keys, inside, points[inside], np.array([falloff(d / r) for d in dist[inside]]),
-                              points))
-        return under
+                weights = np.array([falloff(d / r) for d in distance[inside]])
+                yield UnderBrush(key_path, keys, inside, points[inside], weights, points)
 
-    def line_points(self, under, c, r):
+    def line_points(self, under, center, r):
         """The closest point on the target line for every key under the brush (rows: the tracks in order), or None."""
-        p = np.vstack([u[3] for u in under])
+        points = np.vstack([track.points for track in under])
         if self.line is not None:  # Pressed Path: the segments of the path near the brush
-            a, b = segments_near(self.line, c, 2.0 * r)
-            return nearest_on_segments(p, a, b)[0] if len(a) else None
-        return average_line(p, np.concatenate([u[4] for u in under])) if len(p) > 1 else None
+            a, b = segments_near(self.line, center, 2.0 * r)
+            closest = nearest_on_segments(points, a, b)[0] if len(a) else None
+            return closest
+        if len(points) < 2:
+            return None
+        closest = average_line(points, np.concatenate([track.falloff for track in under]))
+        return closest
 
-    def move_keys(self, under, c, r, strength):
-        q_all = self.line_points(under, c, r)
-        if q_all is None:
+    def move_keys(self, under, center, r, strength):
+        all_line_points = self.line_points(under, center, r)
+        if all_line_points is None:
             return
         spread = self.stroke.invert and not self.stroke.swapped
-        region, row = self.stroke.region, 0
-        for key_path, keys, inside, p, fall, points in under:
-            q = q_all[row:row + len(inside)]
-            row += len(inside)
-            weight = fall * strength
-            if spread:  # away from the line; on it: the track's own side
-                away = p - q
-                length = np.linalg.norm(away, axis=1)
-                own = own_normals(points)[inside] * (1.0 if keys.rank % 2 == 0 else -1.0)
-                direction = np.where((length > ON_THE_LINE)[:, None], away / np.maximum(length, 1e-12)[:, None], own)
-                moved = p + direction * ((1 + keys.rank // 2) * SPREAD_STEP * r * weight)[:, None]
+        row = 0
+        for track in under:
+            line_points = all_line_points[row:row + len(track.inside)]
+            row += len(track.inside)
+            weight = track.falloff * strength
+            if spread:
+                distance = (1 + track.keys.rank // 2) * SPREAD_STEP * r * weight
+                moved = spread_from(track, line_points, distance)
             else:
-                moved = p + (q - p) * (GATHER_STEP * weight)[:, None]
-            delta = to_world(region, keys.world[inside], moved) - keys.world[inside]
-            done = []
-            for i, d in zip(inside, delta):
-                f = keys.frames[i]
-                key_path.write(f, key_path.location[f] + key_path.channel_offset(f, Vector(d)))
-                done.append(f)
-            keys.refresh(key_path, done)
+                moved = track.points + (line_points - track.points) * (GATHER_STEP * weight)[:, None]
+            write_keys(self.stroke.region, track, moved)
