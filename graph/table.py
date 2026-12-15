@@ -1,4 +1,4 @@
-"""Names: the brushes, their options, the Shift pairs and the number keys."""
+"""Names: the brushes, their options, the invert pairs and the number keys."""
 
 LINE_SIDES = [
     ('BOTH', "Both", "Every key under the line moves onto it"),
@@ -28,7 +28,7 @@ EASE_DIRECTIONS = [('IN', "In", "Slow start"), ('OUT', "Out", "Slow end"), ('IN_
 BRUSHES = [
     ('DRAW', "Draw",
      ("Raise or lower the values of the keys under the brush a little with every step. Direction picks up or down "
-      "(Brush Option key)"),
+      "(Sub-brush key)"),
      13),
     ('SMOOTH', "Smooth",
      "Blend the keys under the brush toward the average of the curve around them (as Smooth (Gaussian))",
@@ -48,7 +48,7 @@ BRUSHES = [
      "Push the shape under the brush earlier or later in time, following the drag. The keys stay on their frames",
      11),
     ('PUSH_PULL', "Push Pull",
-     ("Make the bumps under the brush larger, away from the straight line between the keys around them; Shift "
+     ("Make the bumps under the brush larger, away from the straight line between the keys around them; Invert "
       "flattens them toward it"),
      14),
     ('EASE', "Ease",
@@ -69,11 +69,11 @@ PAIRED = {
     'RANDOMIZE': 'SMOOTH',
     'SIMPLIFY': 'COMPLEX',
     'COMPLEX': 'SIMPLIFY',
-    'PUSH_PULL': 'PUSH_PULL',  # Push Pull's Shift = pull
+    'PUSH_PULL': 'PUSH_PULL',  # Push Pull's invert = pull
 }
 INVERSE = {b[0]: PAIRED.get(b[0], 'SMOOTH') for b in BRUSHES}  # as Motion Brush: the rest -> Smooth
 
-# (key, brush), most used first; 'NONE' = no key until the user sets one in the Hotkeys panel
+# (key, brush), most used first; 'NONE' = no key until the user sets one in Preferences > Keymap
 UNBOUND = ('RANDOMIZE', 'SIMPLIFY', 'EXTEND', 'TIME_NUDGE', 'PUSH_PULL', 'EASE', 'DYNAMIC')
 BRUSH_KEYS = (
     ('ONE', 'Y_SNAP'),

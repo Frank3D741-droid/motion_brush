@@ -19,6 +19,7 @@ from .setup import (
     holders,
     key_frames,
     link_of,
+    matrix_pairs,
     own_constraints,
     owner_of,
     remove_constraints,
@@ -26,6 +27,7 @@ from .setup import (
     sample,
     scene_frames,
     set_rotation,
+    world_matrix,
     worst_change,
     worst_move,
 )
@@ -35,12 +37,27 @@ NO_ROTATION = {'rotation_quaternion': (1, 0, 0, 0), 'rotation_axis_angle': (0, 0
 
 
 # ---- from a world matrix back to channels
+# Not bpy_extras.anim_utils.bake_action (Object > Animation > Bake Action): keeping the parent, it works out an
+# object's channels from parent⁻¹ × world only, so one with a parent inverse, delta transforms or a bone parent moves.
 
 def baked_paths(target, parts):
     """The channels to key; a connected bone has no location of its own."""
     connected = isinstance(target, bpy.types.PoseBone) and target.bone.use_connect
     paths = (('rotation', rotation_path(target)), ('location', None if connected else "location"), ('scale', "scale"))
     return [p for part, p in paths if part in parts and p]
+
+
+def parent_space(obj):
+    """What turns the object's own values into world space: everything above its basis. Read with a neutral
+    location and scale: its own are about to be overwritten, a huge one costs float32 precision and a zero scale
+    cannot be inverted."""
+    location, scale = obj.location.copy(), obj.scale.copy()
+    obj.location = (0.0, 0.0, 0.0)
+    obj.scale = [math.copysign(1.0, s) for s in scale]  # set_scale() keeps the signs
+    bpy.context.view_layer.update()
+    space = obj.matrix_world @ obj.matrix_basis.inverted_safe()
+    obj.location, obj.scale = location, scale
+    return space
 
 
 def basis_for(target, wanted):
@@ -50,7 +67,7 @@ def basis_for(target, wanted):
         local = obj.convert_space(pose_bone=target, matrix=obj.matrix_world.inverted() @ wanted,
                                   from_space='POSE', to_space='LOCAL')
         return local
-    basis = (target.matrix_world @ target.matrix_basis.inverted()).inverted() @ wanted
+    basis = parent_space(target).inverted() @ wanted
     return basis
 
 
@@ -232,14 +249,21 @@ def set_from_matrix(target, wanted, parts, axis, previous):
     return previous
 
 
-def key_targets(context, targets, wanted, frames, parts, axes):
+def key_targets(context, targets, wanted, frames, parts, axes, hand):
+    """hand: pose_keeper.remember() of the current frame, for what it shows un-keyed beside the targets."""
     previous = {}
+    current = context.scene.frame_current
     for f in frames:
         context.scene.frame_set(f)
+        if f == current:  # a parent moved by hand and not keyed stays where it is
+            pose_keeper.put_back(hand)
+            context.view_layer.update()
         for i, t in enumerate(targets):  # parents first: a child's basis needs the parent already turned
             previous[i] = set_from_matrix(t, wanted[f][i], parts[t], axes.get(t), previous.get(i))
             context.view_layer.update()
             for path in baked_paths(t, parts[t]):
+                # twice: replacing a key moves it by (new - old); over a huge old value the first leaves float32 rubble
+                t.keyframe_insert(path, frame=f)
                 t.keyframe_insert(path, frame=f)
 
 
@@ -248,12 +272,13 @@ def baked_values(targets, parts):
     return values
 
 
-def remove_switches(scene, links, good):
-    """The baked empties and every IK chain; returns warnings about who was still aiming at an empty."""
+def remove_switches(scene, links, good, going):
+    """The baked empties and every IK chain; returns warnings about who was still aiming at an empty, leaving out
+    those whose names are in `going`: they are removed too."""
     chains = [link.empty for link in links if link.kind == 'IK' and link.empty]  # before any link goes
     warnings = []
     for link, _ in good:
-        users = remove_empty(scene, link.empty)
+        users = [name for name in remove_empty(scene, link.empty) if name not in going]
         if users:
             warnings.append(f"also aimed at the removed empty: {', '.join(users)}")
     for arm in chains:
@@ -272,10 +297,25 @@ def differs(turned, moved):
     return turned > 0.01 or moved > 1e-4
 
 
-def takes_over_text(target):
+def differs_text(target):
     names = ", ".join(c.name for c in own_constraints(target))
-    return (f"{target.name}: {names} of its own is still on it and takes over: the result differs from what was shown. "
+    why = f"{names} of its own is still on it and takes over" if names else (
+        "its keys cannot give it: a driver, an F-Curve modifier, a muted or locked F-Curve, an NLA or blend setting, "
+        "or shear")
+    return (f"{target.name}: {why}: the result differs from what was shown. "
             f"Nothing of yours was removed; Ctrl+Z undoes this Bake Back")
+
+
+def differing(shown, got, targets):
+    """The targets that do not show what they did (location, axis directions or axis lengths)."""
+    def one(i):
+        before, after = only(shown, [i]), only(got, [i])
+        lengths = (abs(a.col[c].length - b.col[c].length) for a, b in matrix_pairs(before, after) for c in range(3))
+        stretched = max(lengths) > 1e-4
+        return differs(worst_change(before, after), worst_move(before, after)) or stretched
+
+    found = [t for i, t in enumerate(targets) if one(i)]
+    return found
 
 
 def only(samples, indices):
@@ -298,27 +338,37 @@ def bake_back(context, links):
         return Result([], 0, 0.0, 0.0, None, warnings)
     # what the targets are turned to does not depend on the empties' keys: every frame that plays or holds a key
     held = (f for t in targets for f in key_frames(t.id_data))
-    frames = sorted({*scene_frames(scene), *held})
-    hand = pose_keeper.remember(scene)
-    wanted = sample(context, targets, frames)
-    remove_their_constraints(good)
+    frames = {*scene_frames(scene), *held}
     current = scene.frame_current
-    key_targets(context, targets, wanted, frames, parts, axes)
+    whole = not scene.frame_subframe  # no keys between frames
+    on_screen = [world_matrix(t) for t in targets]  # before any frame change: un-keyed edits are still there
+    hand = pose_keeper.remember(scene)
+    if whole:
+        frames.add(current)
+    frames = sorted(frames)
+    wanted = sample(context, targets, frames)
+    if whole:
+        wanted[current] = on_screen
+    remove_their_constraints(good)
+    key_targets(context, targets, wanted, frames, parts, axes, hand if whole else [])
     scene.frame_set(current)
     after = sample(context, targets, frames)
     baked = baked_values(targets, parts)
     pose_keeper.put_back(hand)  # un-keyed edits back; the baked targets keep their new rotation / location
     for t, path, value in baked:
         setattr(t, path, value)
+    if whole:  # the current frame is compared as it is on screen, not as its keys alone give it
+        context.view_layer.update()
+        after[current] = [world_matrix(t) for t in targets]
     # what is compared with what was shown: only what stays (an empty that carries another Space Switch goes as well)
     gone = removed_objects(links, good)
     stays = [i for i, t in enumerate(targets) if owner_of(t) not in gone]
-    warnings += remove_switches(scene, links, good)
+    going = {o.name for o in gone}  # read before they are removed
+    warnings += remove_switches(scene, links, good, going)
     kept = [targets[i] for i in stays]
     shown, got = only(wanted, stays), only(after, stays)
     turned, moved = (worst_change(shown, got), worst_move(shown, got)) if stays else (0.0, 0.0)
-    if differs(turned, moved):
-        warnings += [takes_over_text(t) for t in kept if own_constraints(t)]
+    warnings += map(differs_text, differing(shown, got, kept))
     result = Result(names, len(targets), turned, moved, worst_aim(shown, got, kept, axes), warnings)
     return result
 

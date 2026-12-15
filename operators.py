@@ -8,7 +8,9 @@ from mathutils import Vector
 from .constants import (
     BRUSHES,
     CURVE_SIDES,
+    EXTEND_TIMING,
     LINE_SIDES,
+    MASK_MODES,
     NUDGE_DIRECTIONS,
     ONLY_WITH_SPACE_SWITCH,
     PINCH_TARGETS,
@@ -66,8 +68,11 @@ class MOTION_BRUSH_OT_set(bpy.types.Operator):
         return {'FINISHED'}
 
 
-# the setting a brush's option key cycles: brush -> (setting, its items)
+# the setting a brush's Sub-brush key cycles: brush -> (setting, its items)
 BRUSH_OPTIONS = {
+    'MASK': ("mask_mode", MASK_MODES),
+    'EXTEND': ("extend_timing", EXTEND_TIMING),
+    'OVERSHOOT': ("overshoot_timing", EXTEND_TIMING),
     'SLIDE_NUDGE': ("nudge_direction", NUDGE_DIRECTIONS),
     'TWIST': ("twist_side", TWIST_SIDES),
     'PINCH': ("pinch_target", PINCH_TARGETS),
@@ -97,17 +102,21 @@ class MOTION_BRUSH_OT_empty_size_step(bpy.types.Operator):
 
 
 class MOTION_BRUSH_OT_cycle_option(bpy.types.Operator):
-    bl_description = ("Cycle the current brush's option: Slide Nudge's Direction, Twist's Side, Pinch's Target, "
+    bl_description = ("Cycle the current brush's sub-brush: Mask's Mode, Extend / Overshoot's Timing, Slide Nudge's Direction, Twist's Side, "
+                      "Pinch's Target, "
                       "Curve / Line Project's Side, World Location / World Transform's Placement, "
                       "Select Empties' shape")
     bl_idname = "motion_brush.cycle_option"
-    bl_label = "Cycle Brush Option"
+    bl_label = "Cycle Sub-brush"
     bl_options: ClassVar = {'INTERNAL'}
 
     @classmethod
     def poll(cls, _context):
-        """Only with a brush that has an option chosen; otherwise the key stays Blender's."""
-        return session_settings().brush in BRUSH_OPTIONS
+        """Only with a brush that has an option shown; otherwise the key stays Blender's."""
+        brush = session_settings().brush
+        side_hidden = brush == 'TWIST' and user_settings().twist_pivot != 'AUTO'  # see ui.draw_twist
+        has_option = brush in BRUSH_OPTIONS and not side_hidden
+        return has_option
 
     def execute(self, context):
         cycle_setting(*BRUSH_OPTIONS[session_settings().brush])

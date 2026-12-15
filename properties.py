@@ -347,7 +347,7 @@ class MotionBrushPreferences(StrokeSettings, bpy.types.AddonPreferences):
         name="Empty Size",
         description=(
             "Size of the empties of all the Space Switches (Aim, World Location, World Transform, FK): they "
-            "all change together. Mouse wheel while dragging a Space Switch (Hotkeys panel)"
+            "all change together. Mouse wheel while dragging a Space Switch (Preferences > Keymap)"
         ),
         default=0.2,
         min=0.01,

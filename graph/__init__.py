@@ -8,7 +8,6 @@ from .table import BRUSHES
 from .ui import (
     MOTION_BRUSH_OT_graph_set_brush,
     MOTION_BRUSH_PT_graph_brush,
-    MOTION_BRUSH_PT_graph_hotkeys,
     MOTION_BRUSH_PT_graph_settings,
     load_icons,
     unload_icons,
@@ -21,7 +20,6 @@ CLASSES = (
     *KEY_CLASSES,
     MOTION_BRUSH_PT_graph_brush,
     MOTION_BRUSH_PT_graph_settings,
-    MOTION_BRUSH_PT_graph_hotkeys,
 )
 _keys = []  # (keymap, item) while registered
 

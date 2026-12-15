@@ -33,7 +33,7 @@ class GraphBrush:
         return False
 
     def option(self, shift):
-        """The Brush Option key while drawing (second: its Shift item)."""
+        """The Sub-brush key while drawing (second: its Shift item)."""
 
 
 class DabBrush(GraphBrush):

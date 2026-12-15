@@ -1,4 +1,4 @@
-"""Slide Pinch: bunch keys toward the brush along the path; invert (Shift) = magnify."""
+"""Slide Pinch: bunch keys toward the brush along the path; invert = magnify."""
 from .shared.screen import in_brush
 from .shared.slide import SlideDabBrush
 from .shared.start_path import closest_arclen, slide_to

@@ -11,8 +11,8 @@ from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
 from ..constants import BRUSHES, PLACEMENT, PLACEMENTS, SWITCH_BRUSHES
-from ..hotkeys import pressed_item
 from ..keymap import tool_keymap_name
+from ..pressed import pressed_item
 from ..properties import session_settings, user_settings
 from ..targets import world_matrix
 from .kinds import KINDS
@@ -54,7 +54,7 @@ def status_text(brush):
         return f"{name}: drag from the target  |  X Y Z lock axis  |  wheel: Empty Size  |  Esc / right-click cancel"
     shown = next(p[1] for p in PLACEMENTS if p[0] == placement(brush))
     how = "release to put it on the target" if same_place() else "drag from the target  |  X Y Z lock axis"
-    keys = "Brush Option key: Same Place / Offset  |  wheel: Empty Size  |  Esc / right-click cancel"
+    keys = "Sub-brush key: Same Place / Offset  |  wheel: Empty Size  |  Esc / right-click cancel"
     return f"{name} ({shown}): {how}  |  {keys}"
 
 

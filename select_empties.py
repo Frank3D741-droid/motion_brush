@@ -1,5 +1,5 @@
 """The Select Empties brush: select the empties (any empty, Space Switch or yours) under a circle you paint, inside a
-box or inside a lasso; Shift removes them from the selection. Object mode only. The other objects are left as they
+box or inside a lasso; invert deselects them. Object mode only. The other objects are left as they
 are."""
 from typing import ClassVar
 
@@ -10,8 +10,8 @@ from mathutils import Vector
 from .brushes.trim import inside
 from .constants import SELECT_BRUSHES
 from .draw import hide, show
-from .hotkeys import pressed_item
 from .keymap import tool_keymap_name
+from .pressed import pressed_item
 from .properties import session_settings, user_settings
 from .segment import segment_param
 
@@ -43,7 +43,7 @@ def empties_on_screen(context, region):
 
 class MOTION_BRUSH_OT_select_empties(bpy.types.Operator):
     bl_description = ("Select the empties under the circle you paint, inside the box or the lasso you draw "
-                      "(Brush Option key switches); Shift removes them from the selection")
+                      "(Sub-brush key switches); Invert deselects them")
     bl_idname = "motion_brush.select_empties"
     bl_label = "Select Empties"
     bl_options: ClassVar = {'REGISTER', 'UNDO'}
@@ -84,7 +84,7 @@ class MOTION_BRUSH_OT_select_empties(bpy.types.Operator):
         kind = 'SELECT_EMPTIES' if shape == 'CIRCLE' else f"SELECT_{shape}"
         show(kind=kind, gesture=[], mouse=(self.mouse.x + self.region.x, self.mouse.y + self.region.y))
         action = 'removes' if self.subtract else 'adds'
-        keys = "Brush Option key: Circle / Box / Lasso  |  Esc / right-click cancel"
+        keys = "Sub-brush key: Circle / Box / Lasso  |  Esc / right-click cancel"
         context.workspace.status_text_set(f"Select Empties ({shape.title()}): drag, {action}  |  {keys}")
         self.region.tag_redraw()
 

@@ -40,7 +40,7 @@ class Brush:
         """Apply what waits for the release (not called on cancel)."""
 
     def cycle_option(self, context):
-        """The Brush Option key during the stroke; True if this brush used it."""
+        """The Sub-brush key during the stroke; True if this brush used it."""
         return False
 
     def smooth_key_path(self, key_path, center, r, strength):

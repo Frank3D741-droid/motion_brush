@@ -1,4 +1,4 @@
-"""Mask: Brush, Box and Extreme modes (the keyframe selection is the mask)."""
+"""Mask: Circle, Box, Lasso and Extreme modes (the keyframe selection is the mask)."""
 from itertools import pairwise
 
 from mathutils import Vector
@@ -8,8 +8,9 @@ from ..properties import user_settings
 from ..runs import consecutive_runs
 from .shared.base import Brush, DabBrush, GestureBrush
 from .shared.screen import editable_frames, in_brush, nearest_key, screen, screen_dist
+from .trim import inside
 
-# ---- Brush and Box
+# ---- Circle, Box and Lasso
 
 def box_corners(a, b):
     return [a, Vector((b.x, a.y)), b, Vector((a.x, b.y))]
@@ -21,6 +22,13 @@ def box_mask(region, key_path, a, b, deselect):
     for f in editable_frames(key_path):
         s = screen(region, key_path.world(f))
         if s and low.x <= s.x <= high.x and low.y <= s.y <= high.y:
+            key_path.set_selected(f, not deselect)
+
+
+def lasso_mask(region, key_path, lasso, deselect):
+    """Lasso Mask: select (or deselect) the shown keys whose screen position is inside the lasso."""
+    for f in editable_frames(key_path):
+        if inside(lasso, screen(region, key_path.world(f))):
             key_path.set_selected(f, not deselect)
 
 
@@ -160,6 +168,16 @@ class MaskBox(GestureBrush):
     def apply(self, key_path):
         if len(self.gesture) == 2:
             box_mask(self.stroke.region, key_path, *self.gesture, deselect=self.stroke.invert)
+
+
+class MaskLasso(GestureBrush):
+    def move(self, context, event):
+        if (self.stroke.pos - self.gesture[-1]).length >= 3.0:
+            self.gesture.append(self.stroke.pos)
+
+    def apply(self, key_path):
+        if len(self.gesture) > 2:
+            lasso_mask(self.stroke.region, key_path, self.gesture, deselect=self.stroke.invert)
 
 
 class MaskExtreme(Brush):

@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "motion_brush"
-version = "0.5.2"
+version = "0.5.3"
 name = "Motion Brush"
 tagline = "Sculpt directly on motion paths"
 maintainer = "Frank3D"
@@ -11,7 +11,7 @@ tags = ["Animation"]
 blender_version_min = "4.2.0"
 # code: GPL; the pictures in icons/: CC0
 license = ["SPDX:GPL-3.0-or-later", "SPDX:CC0-1.0"]
-# Blender Foundation: hotkeys.draw_key_row follows CloudRig's bs_utils/hotkeys.py draw_kmi()
+# Blender Foundation: space_switch/ik.py follows how CloudRig builds its IK
 copyright = ["2026 Frank3D", "2016-2026 Blender Foundation"]
 
 [build]

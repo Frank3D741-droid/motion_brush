@@ -23,11 +23,11 @@ from .targets import (
     jacobian_by_nudges,
     jacobian_from_matrices,
     selected_targets,
-    update_builtin_paths,
     world_matrix,
 )
 
-_TICK, _QUIET, _BUDGET_MS = 0.1, 0.3, 30.0  # restoring the frame afterwards comes on top of the budget
+# run interval (s), quiet time before gathering (s), frame stepping per run (ms; restoring the frame is extra)
+_TICK, _QUIET, _BUDGET_MS = 0.1, 0.3, 30.0
 _MODIFIERS_OFF_FROM = 4  # switching modifiers back on costs an evaluation: not worth it for a few frames
 _SIMULATIONS = {'CLOTH', 'SOFT_BODY', 'FLUID', 'DYNAMIC_PAINT', 'PARTICLE_SYSTEM', 'COLLISION'}  # keep their caches
 # Blender's own modal operators in these editors change keys or the frame while they run (transform, sliders, scrubbing)
@@ -85,7 +85,6 @@ class _Entry:
 
 
 _entries = {}
-_paths_to_refresh = set()
 _state = SimpleNamespace(busy=False, pending=False, unfinished=False, revision=0, changed_at=0.0, watch=None)
 
 
@@ -112,8 +111,7 @@ def mark_out_of_date(targets):
     _changed()
 
 
-def stroke_finished(targets):
-    _paths_to_refresh.update(_key(t) for t in targets if t.motion_path is not None)
+def stroke_finished():
     _changed()
 
 
@@ -285,10 +283,12 @@ def fill(context, targets, budget_ms=None):
 
 
 # ---- background
+# A timer, not the press: the positions come from evaluating the scene frame by frame, which would stall a stroke.
+# Small budgets, only while the cache is out of date, never while playing or while a modal operator edits keys.
 
 def _blocks(op):
     """A running modal operator the gathering waits for: this add-on's stroke, or one of Blender's own in the editors
-    of _BLOCKING (defined in C: its Python object is a plain bpy.types.Operator; measured on 5.3 with a live G move).
+    of _BLOCKING (defined in C: its Python object is a plain bpy.types.Operator).
     Other add-ons' modal tools never count, whatever they are called (each is an instance of its own subclass)."""
     if op.bl_idname == _OWN_STROKE:
         return True
@@ -310,14 +310,6 @@ def _redraw(windows):
                 area.tag_redraw()
 
 
-def _refresh_paths(context):
-    targets = [t for t in selected_targets(context) if _key(t) in _paths_to_refresh]
-    if targets:
-        _paths_to_refresh.difference_update(map(_key, targets))
-        with _unseen(context):
-            update_builtin_paths(context, targets)
-
-
 def _watch(scene, active, targets):
     """Note a change of what is shown (selection, scene, range): it needs gathering, and the others are dropped."""
     keys = tuple(map(_key, targets))
@@ -329,11 +321,6 @@ def _watch(scene, active, targets):
     if active:
         for key in _entries.keys() - set(keys):
             del _entries[key]
-
-
-def _has_work(active, editing):
-    waiting = _state.pending and active or _paths_to_refresh and editing
-    return waiting
 
 
 def _gather_some(context, windows, targets):
@@ -356,14 +343,11 @@ def _step():
         active = editing and (user_settings().show_path or brush_is_active(context))
         targets = list(selected_targets(context)) if active else []
         _watch(scene, active, targets)
-        if not _has_work(active, editing):
+        if not (active and _state.pending):
             return
         if time.monotonic() - _state.changed_at < _QUIET or _user_is_busy(windows):
             return
-        if editing:
-            _refresh_paths(context)
-        if active and _state.pending:
-            _gather_some(context, windows, targets)
+        _gather_some(context, windows, targets)
 
 
 def _tick():
@@ -383,7 +367,6 @@ def _on_update(*_):
 @persistent
 def _on_load(*_):
     _entries.clear()
-    _paths_to_refresh.clear()
     _state.watch = None
     _changed()
 

@@ -9,7 +9,7 @@ __init__        register / unregister
  ├─ key_path    the location keys being edited, mirror, Cycle (a loop: Start and End are one pose)
  ├─ world_cache  positions gathered frame by frame, and its timer (pose_keeper: hand-made poses)
  ├─ mode_follow  the tool stays on when the mode changes between Object and Pose
- ├─ keymap      every key the tool binds (one table), and how the Hotkeys panel names them
+ ├─ keymap      every key the tool binds (one table)
  ├─ targets     reading objects / pose bones; measure: the data of single keys
  └─ space_switch/  Space Switch brushes: setup, drag gesture, Bake Back, Remove (preference "Space Switch")
 
@@ -42,7 +42,6 @@ from .stroke import MOTION_BRUSH_OT_stroke
 from .ui import (
     TOOLS,
     MOTION_BRUSH_PT_brush,
-    MOTION_BRUSH_PT_hotkeys,
     MOTION_BRUSH_PT_options,
     MOTION_BRUSH_PT_settings,
     load_icons,
@@ -68,7 +67,6 @@ CLASSES = (
     MOTION_BRUSH_PT_options,
     MOTION_BRUSH_PT_brush,
     MOTION_BRUSH_PT_settings,
-    MOTION_BRUSH_PT_hotkeys,
 )
 
 _handle = []  # the viewport draw handler, while registered
@@ -85,8 +83,6 @@ def register():
         bpy.utils.register_class(c)
     for tool in TOOLS:  # after Measure: "builtin.annotate" is a group and would swallow the tool
         bpy.utils.register_tool(tool, after={"builtin.measure"}, separator=True)
-    if bpy.context.window_manager.keyconfigs.addon:  # None in background mode
-        bpy.context.window_manager.keyconfigs.update()  # user keymap items rebuilt before the Hotkeys panel reads them
     _handle.append(bpy.types.SpaceView3D.draw_handler_add(draw_overlay, (), 'WINDOW', 'POST_PIXEL'))
     world_cache.register()
     mode_follow.register()

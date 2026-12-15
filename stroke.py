@@ -11,7 +11,7 @@ from .brushes.curve_project import CurveProject
 from .brushes.extend import Extend
 from .brushes.grab import Grab
 from .brushes.line_project import LineProject
-from .brushes.mask import Mask, MaskBox, MaskExtreme
+from .brushes.mask import Mask, MaskBox, MaskExtreme, MaskLasso
 from .brushes.overshoot import Overshoot
 from .brushes.pinch import Pinch
 from .brushes.randomize import Randomize
@@ -37,9 +37,9 @@ from .constants import (
     TIME_BRUSHES,
 )
 from .draw import hide, mask_display, show
-from .hotkeys import goes_to_blender, pressed_item
 from .key_path import build_key_paths, is_shown, key_restore, key_snapshot
 from .keymap import tool_keymap_name
+from .pressed import goes_to_blender, pressed_item
 from .properties import file_settings, session_settings, stroke_kind, user_settings
 from .stroke_settings import stabilized
 from .targets import linear_location
@@ -47,7 +47,7 @@ from .targets import linear_location
 # brushes whose Invert is their own opposite (Mask deselects, Slide Pinch magnifies): the stroke reads `invert`
 OWN_INVERT = {'MASK', 'SLIDE_PINCH', 'PINCH'}
 
-# brush -> what Invert (Shift) runs instead; the others: Relax for slides, else Smooth
+# brush -> what Invert runs instead; the others: Relax for slides, else Smooth
 OPPOSITES = {
     'SMOOTH': 'RANDOMIZE',
     'RANDOMIZE': 'SMOOTH',
@@ -76,6 +76,7 @@ BRUSH_CLASSES = {
     'PINCH': Pinch,
     'MASK': Mask,
     'MASK_BOX': MaskBox,
+    'MASK_LASSO': MaskLasso,
     'MASK_EXTREME': MaskExtreme,
 }
 
@@ -108,7 +109,7 @@ def locked_channels(key_paths):
 
 
 def inverse_brush(brush):
-    """The brush a stroke runs with Invert (Shift), like sculpt's Shift; the brushes in OWN_INVERT stay themselves."""
+    """The brush a stroke runs with Invert, like sculpt's; the brushes in OWN_INVERT stay themselves."""
     if brush in OWN_INVERT:
         return brush
     smoothing = 'RELAX' if brush in SLIDES else 'SMOOTH'
@@ -122,14 +123,13 @@ def with_pressure(value, use_pressure, event):
 
 
 def finish_stroke(context, key_paths):
-    """After an edit: fc.update() once per F-Curve (sort, auto handles), the current frame evaluated once; the
-    built-in motion paths are refreshed later by world_cache."""
+    """After an edit: fc.update() once per F-Curve (sort, auto handles), the current frame evaluated once."""
     for t in key_paths:
         t.update_fcurves()
     for action in {t.owner.animation_data.action for t in key_paths if t.owner.animation_data}:
         action.update_tag()
     context.view_layer.update()
-    world_cache.stroke_finished([t.target for t in key_paths])
+    world_cache.stroke_finished()
     # bones / objects whose cached J is only the matrices' approximation (linear_location False): gather again after
     # the stroke so the shown path is exact
     world_cache.mark_out_of_date([t.target for t in key_paths if not linear_location(t.target)])
@@ -246,7 +246,7 @@ class MOTION_BRUSH_OT_stroke(bpy.types.Operator):
     def refresh(self, context, force=False):
         """Like sculpt's flush_update_step / flush_update_done. During the stroke nothing is evaluated: the overlay
         draws the path from the path cache and the F-Curves (update_ui). force (on release): the current frame is
-        evaluated once (the pose catches up); the built-in motion paths are refreshed later by world_cache."""
+        evaluated once (the pose catches up)."""
         self.flush()
         if force:
             finish_stroke(context, self.key_paths)

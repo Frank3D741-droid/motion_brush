@@ -1,4 +1,4 @@
-"""Pinch: gather the keys under the brush onto one line, in the view plane; invert (Shift) = spread them away from it.
+"""Pinch: gather the keys under the brush onto one line, in the view plane; invert = spread them away from it.
 
 The line (Target, V switches it): Pressed Path = the path you press on, it stays; Average Line = the weighted best-fit
 line of all keys under the brush (no lead needed: one track folded back many times, or tracks drawn together).

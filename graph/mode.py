@@ -6,7 +6,7 @@ import types
 import bpy
 from mathutils import Vector
 
-from ..hotkeys import goes_to_blender, pressed_item
+from ..pressed import goes_to_blender, pressed_item
 from ..stroke_settings import stabilized
 from .brushes import BRUSH_CLASSES
 from .hints import draw_status
@@ -16,9 +16,10 @@ from .settings import cycle_setting, settings, switched_on
 from .table import DYNAMIC_TYPES, EASE_DIRECTIONS, EASE_TYPES, INVERSE, LINE_SIDES
 from .view import curve_owners, display_mapping
 
-# key: the one that leaves, for the status bar
-STATE = types.SimpleNamespace(running=False, op=None, key='Z', stop=False, draw_handle=None)
+# key: the one that leaves, option_key: the Sub-brush's, both for the status bar
+STATE = types.SimpleNamespace(running=False, op=None, key='Z', option_key='V', stop=False, draw_handle=None)
 MODE = "motion_brush.graph_mode"  # as key map items name it; self.bl_idname is the RNA name instead
+OPTION = "motion_brush.graph_key_option"
 
 
 def remove_ring():
@@ -32,11 +33,13 @@ def remove_ring():
 
 def clear_stale_mode():
     """Remove what a mode that ended without leaving left behind: its brush ring drawing and the running flag."""
+    was_on = STATE.running
     remove_ring()
     STATE.draw_handle, STATE.running, STATE.op = None, False, None
     STATE.stop = False
-    for workspace in bpy.data.workspaces:  # the key hints in the status bar
-        workspace.status_text_set(None)
+    if was_on:  # only a running mode set the key hints in the status bar (a window without one cannot clear them)
+        for workspace in bpy.data.workspaces:
+            workspace.status_text_set(None)
 
 
 def redraw_graph_editors(context):
@@ -53,11 +56,11 @@ def leave_brush_mode(preferences):
         STATE.stop = True
 
 
-def exit_key(context):
-    """The key the user set for Brush Mode."""
+def user_key(context, idname, default):
+    """The key the user set for an item of the Graph Editor key map. Read when the mode starts, not while drawing."""
     keymap = context.window_manager.keyconfigs.user.keymaps.get("Graph Editor")
     items = keymap.keymap_items if keymap else ()
-    key = next((item.type for item in items if item.idname == MODE), 'Z')
+    key = next((item.type for item in items if item.idname == idname), default)
     return key
 
 
@@ -83,7 +86,7 @@ def starts_stroke(event, inside):
 
 class MOTION_BRUSH_OT_graph_mode(bpy.types.Operator):
     bl_description = ("Switch brushing on or off. While on, dragging runs the current brush on the shown, "
-                      "unlocked F-Curves and Shift+drag runs its opposite. Keys are listed in the Hotkeys panel")
+                      "unlocked F-Curves and an Invert drag runs its opposite. Keys are set in Preferences > Keymap")
     bl_idname = MODE
     bl_label = "Brush Mode"
 
@@ -97,7 +100,8 @@ class MOTION_BRUSH_OT_graph_mode(bpy.types.Operator):
             STATE.stop = True
             return {'FINISHED'}
         clear_stale_mode()
-        STATE.key = exit_key(context)
+        STATE.key = user_key(context, MODE, 'Z')
+        STATE.option_key = user_key(context, OPTION, 'V')
         self.area = context.area
         self.region = next(r for r in context.area.regions if r.type == 'WINDOW')
         self.mouse, self.stroking, self.invert, self.curves = None, False, False, []
@@ -119,7 +123,7 @@ class MOTION_BRUSH_OT_graph_mode(bpy.types.Operator):
         return {'FINISHED'}
 
     def running_brush(self):
-        """The brush a press starts (or the stroke runs): the current one, its opposite with Shift."""
+        """The brush a press starts (or the stroke runs): the current one, its opposite with invert."""
         brush = settings().brush
         return INVERSE[brush] if self.invert else brush
 
@@ -130,7 +134,7 @@ class MOTION_BRUSH_OT_graph_mode(bpy.types.Operator):
         point = p if 0 <= p.x < r.width and 0 <= p.y < r.height else None
         return point
 
-    # ---- the Brush Option key
+    # ---- the Sub-brush key
 
     def next_easing(self, brush, direction):
         """Ease / Dynamic: the next Type (with Shift: the next Direction; the S Curve has none), kept for the next
@@ -193,7 +197,7 @@ class MOTION_BRUSH_OT_graph_mode(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         elif pressed_item(event, "Graph Editor", "motion_brush.graph_key_stabilize"):
             s.use_stabilize = not s.use_stabilize
-        elif item := pressed_item(event, "Graph Editor", "motion_brush.graph_key_option"):
+        elif item := pressed_item(event, "Graph Editor", OPTION):
             stroke.option(item.properties.second)  # the same key as when not drawing
         elif event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             self.commit_stroke()

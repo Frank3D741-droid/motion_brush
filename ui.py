@@ -1,6 +1,5 @@
 """Panels, header, toolbar tool."""
 import os
-from typing import ClassVar
 
 import bpy
 import bpy.utils.previews
@@ -9,7 +8,6 @@ from .brush_grid import draw_grid, load_pictures
 from .constants import (
     BRUSHES,
     ICON_DIR,
-    MODE_ICONS,
     NEW_KEY_BRUSHES,
     ONLY_WITH_SPACE_SWITCH,
     PLACEMENT,
@@ -17,12 +15,10 @@ from .constants import (
     SPACE_BRUSHES,
     timing_prop,
 )
-from .hotkeys import draw_key_row
 from .key_path import Mirror
-from .keymap import KEYMAP, hotkey_rows, kmi_label, tool_keymap_name
+from .keymap import KEYMAP
 from .operators import (
     MOTION_BRUSH_OT_cycle_range,
-    MOTION_BRUSH_OT_hover,
     MOTION_BRUSH_OT_mask,
     MOTION_BRUSH_OT_set,
     MOTION_BRUSH_OT_symmetrize,
@@ -45,7 +41,10 @@ _icons = {}  # "brush": the previews collection of the brush pictures, while reg
 
 # brush -> the setting shown as a row of buttons, one per choice
 BUTTON_ROW_OPTIONS = {
+    'EXTEND': "extend_timing",
+    'OVERSHOOT': "overshoot_timing",
     'LINE_PROJECT': "line_side",
+    'MASK': "mask_mode",
     'SLIDE_NUDGE': "nudge_direction",
     'PINCH': "pinch_target",
     'CURVE_PROJECT': "curve_side",
@@ -74,8 +73,8 @@ def with_pressure_toggle(layout, name):
     row.prop(user_settings(), f"use_pressure_{name}", text="", icon='STYLUS_PRESSURE')
 
 
-def draw_twist(layout, **pivot_options):
-    layout.prop(user_settings(), "twist_pivot", **pivot_options)
+def draw_twist(layout):
+    layout.prop(user_settings(), "twist_pivot")
     if user_settings().twist_pivot == 'AUTO':  # the Side only matters with a key pivot
         button_row(layout, "twist_side")
 
@@ -145,8 +144,6 @@ def draw_mask(layout):
     row = col.row(align=True)
     for action, text in (('ALL', "Select All"), ('NONE', "Clear"), ('INVERT', "Invert")):
         row.operator(MOTION_BRUSH_OT_mask.bl_idname, text=text).action = action
-    if session_settings().brush == 'MASK':
-        button_row(col, "mask_mode")
 
 
 def draw_extreme(layout):
@@ -181,16 +178,15 @@ def draw_brush_options(layout, brush):
 
 
 def draw_new_keys(layout, brush):
-    """Affect and Timing of the brushes that draw new keys."""
+    """What goes with the Timing of the brushes that draw new keys, and Extend's Affect."""
     col = layout.column()
-    if brush == 'EXTEND':
-        col.prop(user_settings(), "extend_affect")
-    col.prop(user_settings(), timing_prop(brush, "timing"))
     timing = getattr(user_settings(), timing_prop(brush, "timing"))
     if timing == 'HAND':
         col.prop(user_settings(), timing_prop(brush, "time_scale"))
     elif timing == 'SHAPE':
         col.prop(user_settings(), timing_prop(brush, "frames"))
+    if brush == 'EXTEND':
+        col.prop(user_settings(), "extend_affect")
 
 
 def draw_options(context, layout, with_falloff=True):
@@ -203,12 +199,12 @@ def draw_options(context, layout, with_falloff=True):
     draw_cycle(context, layout)
     draw_mirror(layout)
     draw_mask(layout)
-    if stroke_kind() == 'MASK_EXTREME':
-        draw_extreme(layout)
     draw_stabilize(layout)
     if brush_uses('AUTO_SMOOTH'):
         with_pressure_toggle(layout, "auto_smooth")
     draw_brush_options(layout, brush)
+    if stroke_kind() == 'MASK_EXTREME':
+        draw_extreme(layout)
     if brush in NEW_KEY_BRUSHES:
         draw_new_keys(layout, brush)
 
@@ -268,12 +264,8 @@ def draw_brush(context, layout):
 
 def draw_header_option(layout, brush):
     """The one choice of the brush that fits in the tool header."""
-    if brush in NEW_KEY_BRUSHES:
-        layout.prop(user_settings(), timing_prop(brush, "timing"), text="")
-    elif brush == 'MASK':
-        button_row(layout, "mask_mode")
-    elif brush == 'TWIST':
-        draw_twist(layout, text="")
+    if brush == 'TWIST':
+        draw_twist(layout)
     else:
         if brush in BUTTON_ROW_OPTIONS:
             button_row(layout, BUTTON_ROW_OPTIONS[brush])
@@ -288,44 +280,7 @@ def draw_settings(context, layout, tool):
         layout.popover(MOTION_BRUSH_PT_options.__name__, text="Brush Options")
 
 
-# ---- Hotkeys
-
-def draw_hotkey_titles(layout):
-    split = layout.row().split(factor=0.75)
-    row = split.row()
-    row.label(text="Operator", icon='BLANK1')
-    row.label(text="Group", icon='BLANK1')
-    split.row().label(text="Key Combo")
-    layout.separator()
-
-
-def draw_mode_keys(layout, keymap, mode, compact):
-    items = (kmi for kmi in keymap.keymap_items if kmi.idname != MOTION_BRUSH_OT_hover.bl_idname)  # hover: internal
-    group_name = "" if compact else mode.title()
-    for group in hotkey_rows(items, user_settings().space_switch):
-        for kmi in group:
-            draw_key_row(layout, keymap, kmi, kmi_label(kmi), group_name, MODE_ICONS[mode])
-        layout.separator()
-
-
-def draw_hotkeys(context, layout):
-    """The tool's user key map items (safe to edit): active toggle, name, mode, key combo, restore if modified.
-    keyconfigs.update() runs once in register(), not here: re-merging on every redraw would rebuild the items the
-    panel's buttons point at."""
-    keymaps = context.window_manager.keyconfigs.user.keymaps
-    compact = context.region.width < 600
-    if not compact:
-        draw_hotkey_titles(layout)
-    for mode in ('OBJECT', 'POSE'):
-        keymap = keymaps.get(tool_keymap_name(mode))
-        if not keymap:
-            layout.label(text=f"{mode.title()}: keymap missing (re-run the script)", icon='ERROR')
-            continue
-        draw_mode_keys(layout, keymap, mode, compact)
-        layout.separator(factor=2.0)
-
-
-# ---- panels: header popover, and the sidebar tab (CloudRig-style: Brush / Settings / Hotkeys)
+# ---- panels: header popover, and the sidebar tab (Brush / Settings)
 
 class MOTION_BRUSH_PT_options(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
@@ -357,14 +312,6 @@ class MOTION_BRUSH_PT_settings(SidebarPanel, bpy.types.Panel):
         draw_options(context, self.layout, with_falloff=False)
 
 
-class MOTION_BRUSH_PT_hotkeys(SidebarPanel, bpy.types.Panel):
-    bl_label = "Hotkeys"
-    bl_options: ClassVar = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        draw_hotkeys(context, self.layout)
-
-
 # ---- toolbar tool
 
 def make_tool(mode):
@@ -373,8 +320,8 @@ def make_tool(mode):
         "bl_context_mode": mode,
         "bl_idname": f"motion_brush.{mode.lower()}",
         "bl_label": "Motion Brush",
-        "bl_description": "Edit location keys by brushing their motion paths in the viewport. Keys are listed in the "
-                          "Hotkeys panel of the Motion Brush sidebar tab",
+        "bl_description": "Edit location keys by brushing their motion paths in the viewport. Keys are set in "
+                          "Preferences > Keymap",
         "bl_icon": os.path.join(ICON_DIR, "01_GRAB"),
         "bl_keymap": KEYMAP,
         "draw_settings": draw_settings,

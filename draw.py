@@ -385,7 +385,7 @@ def draw_brush_gesture(region, brush):
     gesture = list(_ui.get("gesture", ()))
     if brush in {'MASK_BOX', 'SELECT_BOX'} and len(gesture) == 2:
         gesture = box_corners(*gesture)  # drawn like the lasso: dashed outline + faint fill
-    lasso = brush in {'TRIM', 'MASK_BOX', 'SELECT_BOX', 'SELECT_LASSO'}
+    lasso = brush in {'TRIM', 'MASK_BOX', 'MASK_LASSO', 'SELECT_BOX', 'SELECT_LASSO'}
     flip = side == 'LEFT' if brush in one_sided_brushes and side != 'BOTH' else None
     draw_gesture(region, gesture, lasso, flip)
 
@@ -407,7 +407,7 @@ def draw_ring(region, brush, cursor, radius):
 
 def draw_brush(context, region, cursor):
     """The brush's own shape at the cursor."""
-    brush = _ui.get("kind") or stroke_kind()  # during a stroke: what it runs (Shift: Smooth / Relax)
+    brush = _ui.get("kind") or stroke_kind()  # during a stroke: what it runs (invert: Smooth / Relax)
     radius = user_settings().size
     if brush in SPACE_BRUSHES:
         return  # no ring: space_switch.gesture draws the drag

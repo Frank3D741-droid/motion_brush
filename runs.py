@@ -9,12 +9,6 @@ def runs_where(items, test):
     return runs
 
 
-def groups(items, test):
-    """Like runs_where, without the test results: one list per stretch."""
-    stretches = [stretch for _, stretch in runs_where(items, test)]
-    return stretches
-
-
 def consecutive_runs(numbers):
     """The numbers in order, cut where one is not the previous + 1: [3, 4, 5, 9, 10] -> [[3, 4, 5], [9, 10]]."""
     ordered = sorted(numbers)

@@ -1,13 +1,11 @@
-"""The Graph Editor sidebar: Brush, Settings and Hotkeys."""
+"""The Graph Editor sidebar: Brush and Settings."""
 from typing import ClassVar
 
 import bpy
 import bpy.utils.previews
 
 from ..brush_grid import draw_grid, load_pictures
-from ..hotkeys import draw_key_row
 from .brushes import NO_STRENGTH, SIDED, SIZELESS
-from .keymap import key_label, user_keys
 from .mode import STATE, MOTION_BRUSH_OT_graph_mode, redraw_graph_editors
 from .settings import settings, switched_on
 from .table import BRUSH_INDEX, BRUSHES, INVERSE
@@ -75,7 +73,7 @@ def brush_properties(s):
 
 
 def draw_brush_settings(layout, s):
-    """Only what the current brush and its Shift opposite use, under the brush it belongs to."""
+    """Only what the current brush and its invert opposite use, under the brush it belongs to."""
     used = {s.brush, INVERSE[s.brush]}
     for brush, names in brush_properties(s):
         if brush not in used:
@@ -88,7 +86,7 @@ def draw_brush_settings(layout, s):
 
 def draw_side(layout, s):
     col = layout.column(align=True)
-    col.label(text=brush_name(s.brush) + " Side (V)")
+    col.label(text=brush_name(s.brush) + " Side")
     col.row(align=True).prop(s, "line_side", expand=True)
 
 
@@ -135,13 +133,3 @@ class MOTION_BRUSH_PT_graph_settings(GraphSidebarPanel, bpy.types.Panel):
         draw_stabilize(self.layout, s)
 
 
-class MOTION_BRUSH_PT_graph_hotkeys(GraphSidebarPanel, bpy.types.Panel):
-    bl_label = "Hotkeys"
-    bl_options: ClassVar = {'DEFAULT_CLOSED'}
-
-    def draw(self, _context):
-        keymap, groups = user_keys()
-        for group in groups:
-            for kmi in group:
-                draw_key_row(self.layout, keymap, kmi, key_label(kmi))
-            self.layout.separator()

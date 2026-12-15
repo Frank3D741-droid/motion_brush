@@ -113,7 +113,7 @@ class MotionBrushGraphSettings(StrokeSettings, bpy.types.PropertyGroup):
     )
     draw_direction: bpy.props.EnumProperty(
         name="Direction",
-        description="Draw: whether the keys are raised or lowered (Brush Option key)",
+        description="Draw: whether the keys are raised or lowered (Sub-brush key)",
         items=DRAW_DIRECTIONS,
         default='UP',
     )
@@ -183,7 +183,7 @@ class MotionBrushGraphSettings(StrokeSettings, bpy.types.PropertyGroup):
     # ---- Y Snap, Line Project
     line_side: bpy.props.EnumProperty(
         name="Side",
-        description="Y Snap / Line Project: which keys under the line move (Brush Option key)",
+        description="Y Snap / Line Project: which keys under the line move (Sub-brush key)",
         items=LINE_SIDES,
         default='BOTH',
     )

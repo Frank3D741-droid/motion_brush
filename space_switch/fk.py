@@ -42,8 +42,9 @@ def followers_of(links):
 
 def carriers(objects):
     """{object: its World Transform empty, None while it has none} for the objects that can go into an FK: not cameras,
-    lights, nor the empties of Aim / World Location (they are not a transform). An object that follows a World Transform
-    empty stands for it; a bone is not an object: only its empty can be picked."""
+    lights, nor the empties of Aim / World Location (FK passes a whole transform, their targets read only the
+    location). An object that follows a World Transform empty stands for it; a bone is not an object: only its empty
+    can be picked."""
     links = world_transform_links()
     followers = followers_of(links)
     own = {link.empty for link in links}

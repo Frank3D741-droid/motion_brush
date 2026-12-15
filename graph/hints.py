@@ -64,25 +64,18 @@ def status_hints(s):
     return hints
 
 
-def option_key(context):
-    """The key the user set for the Brush Option."""
-    items = context.window_manager.keyconfigs.user.keymaps["Graph Editor"].keymap_items
-    key = next((item.type for item in items if item.idname == "motion_brush.graph_key_option"), 'V')
-    return key
-
-
 def renamed(icons, old, new):
     return tuple(new if icon == old else icon for icon in icons)
 
 
-def with_user_keys(context, hints):
+def with_user_keys(hints):
     """The hints with the keys the user chose instead of the defaults."""
     from .mode import STATE  # mode imports this module
     known = bpy.types.UILayout.bl_rna.functions['label'].parameters['icon'].enum_items
     leave = f'EVENT_{STATE.key}'
     if leave in known:
         hints[-1] = ((leave,), hints[-1][1])
-    option = f'EVENT_{option_key(context)}'
+    option = f'EVENT_{STATE.option_key}'
     if option not in known:
         return hints
     replaced = [(renamed(icons, 'EVENT_V', option), text) for icons, text in hints]
@@ -95,7 +88,7 @@ def known_icon(icon, known):
 
 def draw_status(header, context):
     known = bpy.types.UILayout.bl_rna.functions['label'].parameters['icon'].enum_items
-    for icons, text in with_user_keys(context, status_hints(settings())):
+    for icons, text in with_user_keys(status_hints(settings())):
         icons = [known_icon(icon, known) for icon in icons]
         for icon in icons[:-1]:
             header.layout.label(text="", icon=icon)

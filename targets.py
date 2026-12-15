@@ -72,19 +72,6 @@ def jacobian_by_nudges(target, view_layer, base):
     return Matrix(columns).transposed()
 
 
-def update_builtin_paths(context, targets):
-    """paths_update for the targets' objects (Object / Pose mode operators need a 3D view in the context)."""
-    area = next((a for a in context.window.screen.areas if a.type == 'VIEW_3D'), None)
-    if area is None:
-        return
-    region = next(r for r in area.regions if r.type == 'WINDOW')
-    with context.temp_override(area=area, region=region):
-        if bpy.context.mode == 'POSE':
-            bpy.ops.pose.paths_update()
-        elif bpy.context.mode == 'OBJECT':
-            bpy.ops.object.paths_update()
-
-
 def brush_is_active(context):
     """True while the add-on's toolbar tool is the active tool."""
     tool = context.workspace.tools.from_space_view3d_mode(context.mode, create=False)

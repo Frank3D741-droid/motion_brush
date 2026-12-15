@@ -1,82 +1,86 @@
 """Item lists, brush groups and per-brush defaults.
 
-An item is (ID, name, description[, icon, number]); the Brush Option key cycles a brush's items in the order given."""
+An item is (ID, name, description[, icon, number]); the Sub-brush key cycles a brush's items in the order given."""
 import os
 
 # ---- brushes
 
 # Space Switches stay last
 BRUSHES = [
-    ('GRAB', "Grab", "Drag the keys under the brush", 'VIEW_PAN', 0),
-    ('SMOOTH', "Smooth", "Even out the shape of the path under the brush", 'MOD_SMOOTH', 1),
-    ('RANDOMIZE', "Randomize", "Move the keys under the brush by random amounts", 'RNDCURVE', 2),
-    ('SIMPLIFY', "Simplify", "Remove keys under the brush while keeping the shape of the path", 'MOD_DECIM', 3),
-    ('COMPLEX', "Complex", "Add keys under the brush while keeping the shape of the path", 'MOD_SUBSURF', 4),
-    ('TRIM', "Trim", "Draw a lasso: the keys inside it are deleted", 'SELECT_SUBTRACT', 7),
+    ('GRAB', "Grab", "Drag the keys under the brush", 'NONE', 0),
+    ('SMOOTH', "Smooth", "Even out the shape of the path under the brush", 'NONE', 1),
+    ('RANDOMIZE', "Randomize", "Move the keys under the brush by random amounts", 'NONE', 2),
+    ('SIMPLIFY', "Simplify", "Remove keys under the brush while keeping the shape of the path", 'NONE', 3),
+    ('COMPLEX', "Complex", "Add keys under the brush while keeping the shape of the path", 'NONE', 4),
+    ('TRIM', "Trim", "Draw a lasso: the keys inside it are deleted", 'NONE', 7),
     ('LINE_PROJECT', "Line Project",
      ("Drag a straight line: on release the keys move onto it, keeping their depth. Side picks which keys: right"
-      " or left of the line, or alongside the segment (Brush Option key, also while dragging)"),
-     'IPO_LINEAR', 5),
+      " or left of the line, or alongside the segment (Sub-brush key, also while dragging)"),
+     'NONE', 5),
     ('CURVE_PROJECT', "Curve Project",
      ("Draw a curve: on release the keys alongside it move onto it, keeping their depth. Drawing back over the "
-      "curve erases it. Side picks which keys (Brush Option key, also while dragging)"),
-     'CURVE_BEZCURVE', 20),
+      "curve erases it. Side picks which keys (Sub-brush key, also while dragging)"),
+     'NONE', 20),
     ('OVERSHOOT', "Overshoot",
      ("Like Extend, from any key: press on the edge key and draw where the move overshoots to. New keys go out "
-      "along the stroke and back to the edge; the later keys move later"),
-     'IPO_BACK', 16),
+      "along the stroke and back to the edge; the later keys move later. Timing spreads the new keys over "
+      "frames (Sub-brush key)"),
+     'NONE', 16),
     ('TWIST', "Twist",
      ("Rotate part of the path around a pivot, in the view plane. A Constant falloff turns it rigidly, softer "
-      "ones turn far keys less"),
-     'POSE_HLT', 14),
+      "ones turn far keys less. Side picks which keys turn (Sub-brush key)"),
+     'NONE', 14),
     ('SLIDE_NUDGE', "Slide Nudge",
-     "Like sculpt's Nudge, along the path: push the keys the brush passes over in the stroke direction (shape kept)",
-     'FORWARD', 8),
+     ("Like sculpt's Nudge, along the path: push the keys the brush passes over in the stroke direction (shape "
+      "kept). Direction picks which way in time (Sub-brush key)"),
+     'NONE', 8),
     ('SLIDE_GRAB', "Slide Grab",
      "Like sculpt's Grab, along the path: drag the keys under the brush at the stroke start (shape kept)",
-     'TRACKING', 9),
+     'NONE', 9),
     ('SLIDE_PINCH', "Slide Pinch",
-     "Bunch keys along the path toward the brush (shape kept); Shift: magnify",
-     'FULLSCREEN_EXIT', 10),
-    ('RELAX', "Relax", "Even out key spacing along the path (constant speed, shape kept)", 'ALIGN_JUSTIFY', 11),
+     "Bunch keys along the path toward the brush (shape kept); Invert: magnify",
+     'NONE', 10),
+    ('RELAX', "Relax", "Even out key spacing along the path (constant speed, shape kept)", 'NONE', 11),
     ('EXTEND', "Extend",
-     "Start at the first/last key and draw: new keys (one per frame) continue the path",
-     'CON_FOLLOWPATH', 12),
+     ("Start at the first/last key and draw: new keys (one per frame) continue the path. Timing spreads the "
+      "new keys over frames (Sub-brush key)"),
+     'NONE', 12),
     ('MASK', "Mask",
-     ("Select keys under the brush (Shift: deselect). With Use Mask, the other brushes only edit selected keys "
-      "(the keyframe selection, shared with the Dope Sheet / Graph Editor)"),
-     'MOD_MASK', 13),
+     ("Select keys under the brush (Invert: deselect). With Use Mask, the other brushes only edit selected keys "
+      "(the keyframe selection, shared with the Dope Sheet / Graph Editor). Mode picks how: Circle, Box, "
+      "Lasso or Extreme (Sub-brush key)"),
+     'NONE', 13),
     ('PINCH', "Pinch",
-     ("Gather the keys under the brush onto one line in the view plane; Shift spreads them away from it. Target "
-      "picks the line (Brush Option key)"),
-     'FULLSCREEN_EXIT', 19),
+     ("Gather the keys under the brush onto one line in the view plane; Invert spreads them away from it. Target "
+      "picks the line (Sub-brush key)"),
+     'NONE', 19),
     ('SELECT_EMPTIES', "Select Empties",
      ("Select the empties (Space Switch ones and yours) under the circle you paint, inside a box or inside a "
-      "lasso (Brush Option key, also while dragging); Shift removes them from the selection. Object mode"),
-     'RESTRICT_SELECT_OFF', 23),
+      "lasso (Sub-brush key, also while dragging); Invert deselects them. Object mode"),
+     'NONE', 23),
     ('AIM', "Aim",
      ("Drag to place an aim point: the rotation is edited by moving it, then Bake Back (X / Y / Z while dragging"
       " locks to a local axis)"),
-     'EMPTY_ARROWS', 17),
+     'NONE', 17),
     ('WORLD_LOCATION', "World Location",
      ("Put a world-space empty on each target that its location follows: edit the empty, then Bake Back. "
-      "Placement (Brush Option key, also while dragging): Offset, drag to place it beside the target (X / Y / Z "
+      "Placement (Sub-brush key, also while dragging): Offset, drag to place it beside the target (X / Y / Z "
       "locks to a local axis; a click: on the target), or Same Place"),
-     'EMPTY_AXIS', 18),
+     'NONE', 18),
     ('WORLD_TRANSFORM', "World Transform",
      ("Put an empty on each target that its whole transform follows: edit the empty, then Bake Back. Placement "
-      "(Brush Option key, also while dragging): Same Place, or Offset: drag to place it beside the target"),
-     'CON_TRANSLIKE', 21),
+      "(Sub-brush key, also while dragging): Same Place, or Offset: drag to place it beside the target"),
+     'NONE', 21),
     ('FK', "FK",
      ("Put objects under one another like an FK chain. Chain: drag across the selected objects, the top one "
       "first. Link: click the parent, the other selected ones go under it. The objects' own keys do not change "
       "until Bake Back"),
-     'CON_CHILDOF', 22),
+     'NONE', 22),
     ('IK', "IK",
      ("Drag across the selected objects from the root through the joints to the end, then to where the pole "
       "goes, and release. Then brush the root, the end and the pole: the joints between follow through a "
       "temporary IK. The objects' own keys do not change until Bake Back"),
-     'CON_KINEMATIC', 24),
+     'NONE', 24),
 ]
 
 SPACE_BRUSHES = {'AIM', 'WORLD_LOCATION', 'WORLD_TRANSFORM', 'FK', 'IK'}  # a drag makes or links empties
@@ -88,8 +92,8 @@ BRUSH_INDEX = {b[0]: i for i, b in enumerate(BRUSHES)}
 # ---- brush groups
 
 SELECT_BRUSHES = {'SELECT_EMPTIES', 'SELECT_BOX', 'SELECT_LASSO'}  # by shape; they select, they do not stroke
-MASK_BRUSHES = {'MASK', 'MASK_BOX', 'MASK_EXTREME'}
-GESTURES = {'LINE_PROJECT', 'CURVE_PROJECT', 'TRIM', 'MASK_BOX', 'MASK_EXTREME', 'SELECT_BOX',
+MASK_BRUSHES = {'MASK', 'MASK_BOX', 'MASK_LASSO', 'MASK_EXTREME'}
+GESTURES = {'LINE_PROJECT', 'CURVE_PROJECT', 'TRIM', 'MASK_BOX', 'MASK_LASSO', 'MASK_EXTREME', 'SELECT_BOX',
             'SELECT_LASSO'}  # drawn while dragging, applied on release
 NEW_KEY_BRUSHES = {'EXTEND', 'OVERSHOOT'}  # draw a stroke from a key; new keys follow it on release
 SLIDES = {'SLIDE_NUDGE', 'SLIDE_GRAB', 'SLIDE_PINCH', 'RELAX'}  # keys move only along the path (spacing, not shape)
@@ -187,11 +191,12 @@ EXTEND_TIMING = [
 ]
 
 MASK_MODES = [
-    ('BRUSH', "Brush", "Paint the mask with the brush"),
-    ('BOX', "Box", "Drag a box: keys inside get selected (Shift: deselected), like sculpt's Box Mask"),
+    ('BRUSH', "Circle", "Paint the mask with the brush circle"),
+    ('BOX', "Box", "Drag a box: keys inside get selected (Invert: deselected), like sculpt's Box Mask"),
+    ('LASSO', "Lasso", "Draw a lasso: keys inside get selected (Invert: deselected), like sculpt's Lasso Mask"),
     ('EXTREME', "Extreme",
      ("Press: snap to the nearest extreme. Slide along the path: the range grows forward or backward to the key "
-      "nearest the cursor (snapping to extremes). Release: the range is selected (Shift: deselected)")),
+      "nearest the cursor (snapping to extremes). Release: the range is selected (Invert: deselected)")),
 ]
 
 EXTREME_SNAPS = [

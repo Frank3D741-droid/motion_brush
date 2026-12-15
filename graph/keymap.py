@@ -1,14 +1,13 @@
 """The Graph Editor's keys, in one place. Only the key that switches Brush Mode on always works; the others only
-while it is on, so otherwise they are Blender's. Change them here or in the sidebar's Hotkeys panel."""
+while it is on, so otherwise they are Blender's. Change them here or in Preferences > Keymap."""
 from typing import ClassVar
 
 import bpy
 
-from ..runs import groups
 from .brushes import EASINGS, NO_STRENGTH, SIDED, SIZELESS
 from .mode import STATE, redraw_graph_editors
 from .settings import ADDON, settings
-from .table import BRUSH_INDEX, BRUSH_KEYS, BRUSHES
+from .table import BRUSH_KEYS, BRUSHES
 
 
 class WhileOn:
@@ -49,7 +48,7 @@ class MOTION_BRUSH_OT_graph_key_radial(WhileOn, bpy.types.Operator):
 class MOTION_BRUSH_OT_graph_key_option(WhileOn, bpy.types.Operator):
     """The current brush's option: Draw's direction, the Side of the line brushes, the Type of Ease / Dynamic"""
     bl_idname = "motion_brush.graph_key_option"
-    bl_label = "Brush Option"
+    bl_label = "Sub-brush"
     second: bpy.props.BoolProperty()  # Ease / Dynamic: the Direction instead of the Type
 
     def invoke(self, context, event):
@@ -90,47 +89,3 @@ KEYMAP = (
     ("motion_brush.graph_key_option", 'V', True, {"second": True}),
     ("motion_brush.graph_key_stabilize", 'S', True, {}),
 )
-OUR_OPERATORS = [entry[0] for entry in KEYMAP]
-
-
-def key_label(kmi):
-    """Display name of one of these key map items (the Hotkeys panel)."""
-    match kmi.idname.rpartition("graph_")[2]:
-        case "key_brush":
-            return BRUSHES[BRUSH_INDEX[kmi.properties.brush]][1]
-        case "key_radial":
-            name = "Size" if kmi.properties.prop == "size" else "Strength"
-            return name
-        case "key_option":
-            name = "Brush Option (Direction)" if kmi.properties.second else "Brush Option"
-            return name
-        case "mode":
-            return "Brush Mode on / off"
-        case "key_stabilize":
-            return "Stabilize Stroke"
-        case _:
-            return kmi.name
-
-
-# the Hotkeys panel's groups: 0 Brush Mode, 1 the settings of the current brush, 2 choosing a brush
-GROUPS = {"motion_brush.graph_mode": 0, "motion_brush.graph_key_brush": 2}
-
-
-def key_group(kmi):
-    return GROUPS.get(kmi.idname, 1)
-
-
-def row_order(kmi):
-    order = key_group(kmi), key_label(kmi).casefold(), kmi.shift
-    return order
-
-
-def user_keys():
-    """(the Graph Editor key map of the user's key configuration, Motion Brush's items in it: one list per group,
-    each A to Z by the name shown)."""
-    keymap = bpy.context.window_manager.keyconfigs.user.keymaps.get("Graph Editor")
-    if not keymap:
-        return None, []
-    ours = (kmi for kmi in keymap.keymap_items if kmi.idname in OUR_OPERATORS)
-    ordered = sorted(ours, key=row_order)
-    return keymap, groups(ordered, key_group)

@@ -99,7 +99,7 @@ class CurveProject(GestureBrush):
         self.gesture = draw_on(self.gesture, self.stroke.pos, user_settings().curve_retrace)
 
     def cycle_option(self, context):
-        """Like Line Project: the Brush Option key cycles Side during the stroke (kept for the next stroke)."""
+        """Like Line Project: the Sub-brush key cycles Side during the stroke (kept for the next stroke)."""
         cycle_setting("curve_side", CURVE_SIDES)
         return True
 
